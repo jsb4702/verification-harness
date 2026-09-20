@@ -108,7 +108,13 @@ except Exception as _e:                      # supplement 부재 시 기존 룰�
 BROAD_TRIGGER = re.compile(r"(any input|all (inputs|requests|messages)|every (input|message|request)|"
                            r"\bintercept\b|always (run|trigger|activate))", re.I)
 
-CODE_EXT = {".sh", ".bash", ".zsh", ".py", ".js", ".mjs", ".ts", ".rb", ".pl", ".ps1"}
+# 2026-09-04: 웹자산 사각 봉합. lieflat-charts 검수서 124파일 중 12개만 스캔됐고
+#   HTML 52 + yaml 1이 순회단계(main의 suffix 필터)에서 통째로 스킵됐다.
+#   그 HTML들이 스킬이 실제 배포하는 자바스크립트 전량을 담고 있었으므로,
+#   "정적 HIGH=0 통과" 라는 promote 승격조건의 근거가 비어 있었다.
+#   HTML=인라인 <script> 보유 → 코드. yaml/yml=훅·워크플로가 셸 명령을 담는 표면 → 코드.
+CODE_EXT = {".sh", ".bash", ".zsh", ".py", ".js", ".mjs", ".ts", ".rb", ".pl", ".ps1",
+            ".html", ".htm", ".yaml", ".yml"}
 TEXT_EXT = {".md", ".markdown", ".txt", ".mdx"}
 OFFICIAL_HINTS = ("claude-plugins-official", "/marketplaces/", "anthropics/")
 

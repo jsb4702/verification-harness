@@ -2,7 +2,8 @@
 """answer_glossary_enforce.py v2 회귀 테스트 — 합성 트랜스크립트 주입."""
 import json, os, subprocess, sys, tempfile
 
-HOOK = os.path.expanduser("~/.claude/hooks/answer_glossary_enforce.py")
+# GLOSS_HOOK 환경변수로 후보본 대상 실행 가능(2026-09-17) — 기본은 라이브 훅.
+HOOK = os.path.expanduser(os.environ.get("GLOSS_HOOK", "~/.claude/hooks/answer_glossary_enforce.py"))
 TD = tempfile.mkdtemp(prefix="glosshook_")
 
 CASES = [
@@ -21,6 +22,18 @@ CASES = [
     ("차단유지_GA그룹", "점검 결과는", "GA 그룹 점검을 마쳤고 이상 없다.", True, None),
     ("차단유지_한자오염", "정리해줘", "이 답변은 정상이지만 答이 섞였다.", True, "정정 줄만"),
     ("혼합_인용밖날것", "배선 들어가보자", '"G12 완료주장" 로그는 인용인데 G9 검증은 날것이다.', True, None),
+    # v4 (2026-09-17) 데이터 용량 단위 오탐 — 실사례 박제. 숫자 딸린 GB/MB 는 단위, 맨몸 GB 는 그룹코드.
+    ("오탐가드_GB단위", "파일 크기 알려줘", "파일 크기 1.1 GB, 12.7 GB, 850 MB 다.", False, None),
+    ("오탐가드_GB조사", "압축 결과는", "원본 1 GB가 99.8 MB로 줄었다.", False, None),
+    ("오탐가드_대괄호단위", "표 만들어줘", "용량 [GB] 열과 속도 [MB/s] 열을 추가했다.", False, None),
+    ("차단유지_GB그룹", "점검 결과는", "GB 그룹 점검 통과.", True, None),
+    ("차단유지_GA_GG", "점검 결과는", "GA~GG 게이트 전부 통과.", True, None),
+    # v5 (2026-09-17) 그룹코드 문맥판정 — 도메인 두 글자(GD&T·몇 GB·GB 단위)는 통과, 하네스 문맥(콜론형·괄호 그룹명)은 차단.
+    ("오탐가드_기하공차GDT", "도면 공차 어떻게", "GD&T 기하공차로 데이텀 잡아라.", False, None),
+    ("오탐가드_몇GB", "VRAM 얼마", "VRAM 몇 GB냐에 다 달렸다.", False, None),
+    ("오탐가드_GB단위표현", "용량 표기 어떻게", "GB 단위로 환산해서 적어라.", False, None),
+    ("차단유지_콜론형검증로그", "이거 확인해봐", "검증로그:\n- GA: 사실·출처 실조회 ✅", True, None),
+    ("차단유지_그룹명괄호풀이", "이거 확인해봐", "GB(정량검증)는 통과했다.", True, None),
 ]
 
 fails = 0

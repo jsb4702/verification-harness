@@ -9,7 +9,7 @@ description: 3D 모델(STEP/IGES/STL)을 로컬에서 제품컷·엔지니어링
 
 ## 입력 경계 · 형상 신뢰
 - **렌더 전 형상 검증 필수**: 삼각화 직후 preview.py로 실물 대조. 이상하면(고리/판 등 원본에 없는 형상) 트림 소실 의심 — 컨버터 산출 STEP(convert3d 등)에서 OCP STEPControl/XCAF 리더가 와이어를 잃는 사례 실측. ShapeFix로도 안 낫는다.
-- **트림 소실 시 우회**: `node scripts/occt2stl.mjs in.stp out.stl` (occt-import-js WASM — 같은 파일을 정상 트림으로 삼각화, deflection 파라미터 내장). stp-analyzer 뷰어(포트 8742, stp-assets 허용트리에 파일 복사 후 fetch 주입)로 육안 교차확인 가능.
+- **트림 소실 시 우회**: `node scripts/occt2stl.mjs "$IN_STP" "$OUT_STL"` (자산 경로는 `STP_ASSETS` env 로 덮어쓸 수 있다. 기본값은 `~/stp-assets`) (occt-import-js WASM — 같은 파일을 정상 트림으로 삼각화, deflection 파라미터 내장). stp-analyzer 뷰어(포트 8742, stp-assets 허용트리에 파일 복사 후 fetch 주입)로 육안 교차확인 가능.
 - **분리 저장 멀티바디**: 반쪽들이 이격 저장된 파일 존재(66mm 갭 실측) — trimesh split 후 접합면 z-이동 조립. 접합 전 컴포넌트 census(면적·bbox·중심) 필수, 저밀도 대형 시트=작도면이니 제외.
 
 - 되는 것: STEP/IGES(OCP), STL/OBJ/PLY/GLB(trimesh/Blender 직import)
@@ -27,7 +27,9 @@ description: 3D 모델(STEP/IGES/STL)을 로컬에서 제품컷·엔지니어링
 4. quadview.py IN.step OUTDIR    # 엔지니어링 4뷰 시트(등각+정면/평면/측면 정사영, XCAF 색상 지원)
 5. studio_render.py (Blender로 실행):
    /Applications/Blender.app/Contents/MacOS/Blender -b --python studio_render.py -- \
-     BODY.stl COL.stl|none OUT.png AZ EL DSCALE LENS floor|block XE TOP RX RY SAMPLES
+     "$BODY_STL" "$COL_STL" "$OUT_PNG" AZ EL DSCALE LENS floor|block XE TOP RX RY SAMPLES
+   (COL_STL 슬롯은 부위 STL 경로 또는 문자열 none. 경로 인자 3개는 항상 큰따옴표로 감싼다 —
+    실무 STEP 파일명에 공백·괄호가 흔하고, 안 감싸면 인자가 쪼개져 조용히 엉뚱하게 돈다.)
    - AZ/EL deg, DSCALE=거리(bbox대각선 배수, 1.9~3.0), LENS mm(50 기본, 측면 85)
    - floor: 무한 바닥(모델 min-z 접지). block: 테이블/모서리 연출 — 모델좌표 기준 면 x=XE(블록은 x>XE), 상면 z=TOP
    - 재질 env: PAINT_COLOR/PAINT_ROUGH(밴드=페인트 반광+클리어코트), ABS_COLOR/ABS_ROUGH(본체 무광)
@@ -42,7 +44,11 @@ description: 3D 모델(STEP/IGES/STL)을 로컬에서 제품컷·엔지니어링
 ```
 
 ## 텍스처 라이선스 게이트 (중요)
-- 자동 다운로드는 **ambientCG·Poly Haven만** (CC0 실확인, robots 허용, 공식 API). pbr_fetch.py가 이 둘만 화이트리스트.
+- 자동 다운로드는 **ambientCG·Poly Haven만** (CC0 실확인, robots 허용, 공식 API).
+- 이 제한은 pbr_fetch.py의 `ALLOWED_HOSTS`로 **코드에서 강제**된다 — 요청 URL과 리다이렉트 홉을 매번 대조하고,
+  https가 아니거나 목록 밖 호스트면 한 바이트도 읽기 전에 예외를 낸다. 문서에만 적힌 약속이 아니다.
+  (ambientCG의 /get은 acg-download.struffelproductions.com으로 302 넘어가므로 그 호스트도 목록에 있다.)
+- 크기 상한: 내려받기 256 MB, 압축 해제 후 총량 512 MB. 2K 세트가 약 13 MB라 정상 사용엔 안 걸린다.
 - 3dassets.one은 메타 검색엔진 — 검색 참고용으로만. 색인에 CC0 아닌 소스 섞여 있음(Poliigon 재배포금지, Raw Catalog 대량다운로드 금지, Location Textures/Lightbeans 유료 등) → 그쪽은 자동화 금지, 링크 안내만.
 - Poly Haven API 약관: 고유 User-Agent 필수(스크립트에 반영됨) + 산출물 공개 시 출처표시 권장.
 - ambientCG API는 1인 운영·무보장(508 간헐 실측) → 캐시 우선, 실패 시 재시도 1회 후 Poly Haven 폴백.
@@ -74,8 +80,9 @@ description: 3D 모델(STEP/IGES/STL)을 로컬에서 제품컷·엔지니어링
 
 ## 스모크 (회귀 확인용 1줄씩)
 ```
-python3 scripts/tessellate.py 모델.step /tmp/t --split-band
-python3 scripts/rotate_stl.py /tmp/t/model_main.stl /tmp/t/up.stl --up 0,1
-python3 scripts/preview.py /tmp/t/p.png /tmp/t/up.stl --floor
+SRC="모델.step"; T=/tmp/t          # 경로는 반드시 변수+큰따옴표 (공백·괄호·따옴표 대비)
+python3 scripts/tessellate.py "$SRC" "$T" --split-band
+python3 scripts/rotate_stl.py "$T/model_main.stl" "$T/up.stl" --up 0,1
+python3 scripts/preview.py "$T/p.png" "$T/up.stl" --floor
 python3 scripts/pbr_fetch.py wood --res 2K
 ```

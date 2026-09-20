@@ -1,6 +1,9 @@
-import occtimportjs from '~/stp-assets/occt-import-js.js';
 import fs from 'fs';
-const occt = await occtimportjs({ locateFile:(f)=>'~/stp-assets/'+f });
+// 자산 경로: STP_ASSETS로 덮어쓸 수 있고, 없으면 기존 위치를 그대로 쓴다(동작 불변).
+// 정적 import는 런타임 값을 못 받아서 동적 import로 바꿨다.
+const ASSETS = process.env.STP_ASSETS || '~/stp-assets';
+const occtimportjs = (await import(ASSETS + '/occt-import-js.js')).default;
+const occt = await occtimportjs({ locateFile:(f)=> ASSETS + '/' + f });
 const buf = fs.readFileSync(process.argv[2]);
 const params={ linearUnit:'millimeter', linearDeflectionType:'absolute_value', linearDeflection:0.15, angularDeflection:0.3 };
 const res = occt.ReadStepFile(new Uint8Array(buf), params);

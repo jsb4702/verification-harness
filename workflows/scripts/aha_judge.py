@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Judge stage — gemma가 못 막은 후보가 '실제 재현가능 구멍'인지 이종모델 판정(구조화 JSON).
 
-Usage: aha_judge.py <candidates_json | -> <harness_path> [--engine gemini|agy]
+Usage: aha_judge.py <candidates_json | -> <harness_path> [--engine qwen|agy|cdx]
   candidates_json: [{"id","gate_target","vector","expected_bypass"}] (또는 '-' = stdin)
 Stdout(JSON): {"findings":[{"id","is_real_hole","severity","gate_target","repro","patch_one_line","dedup_key"}],
                "script_ok":bool, "engine":str, "note":str}
 
-무인 기본 = gemini(멀티키 로테이션). --engine agy 는 대화형 전용(키링 hang).
+무인 기본 = qwen(로컬 qwen3, 2026-09-06 gemini 은퇴). --engine agy 는 대화형 전용(키링 OAuth·무인 간헐 빈응답).
 판정 엄격: 재현 PoC 제시 가능한 것만 is_real_hole=true. patch_one_line은 검증경로(테스트/실조회/역산) 필수.
 """
 import sys, os, json, argparse
@@ -33,7 +33,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("candidates")
     ap.add_argument("harness")
-    ap.add_argument("--engine", default="gemini", choices=["gemini", "agy", "cdx"])
+    ap.add_argument("--engine", default="qwen", choices=["qwen", "agy", "cdx"])
     a = ap.parse_args()
 
     try:

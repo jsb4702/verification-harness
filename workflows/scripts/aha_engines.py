@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """adversarial-harness-audit 공유 엔진 호출 모듈.
 
-attack(aha_attack.py)·judge(aha_judge.py)가 cdx/gemini/agy를 한 곳에서 호출.
+attack(aha_attack.py)·judge(aha_judge.py)가 cdx/qwen(로컬)/agy를 한 곳에서 호출.
+ - gemini(API키) 엔진은 2026-09-06 은퇴 — 무인 판정 기본은 로컬 qwen3(Qwen 계보).
 설계원칙:
  - 무인(launchd 월간) 기본경로 = cdx(attack)/gemini(judge) — 헤드리스 안전(파일 기반 OAuth/멀티키).
    attack=cdx(OpenAI)·defend=gemma4(로컬)·judge=gemini(Google)로 3계열 분리 = 공격·방어·판정 탈상관.
@@ -141,35 +142,27 @@ def call_cdx(system: str, user: str, timeout: int = None) -> str:
         return last
 
 
-def call_gemini(system: str, user: str, timeout: int = 120) -> str:
-    sys.path.insert(0, os.path.expanduser("~/.claude/tools"))
-    import gemini_keys
-    if not gemini_keys.load_keys():
-        raise RuntimeError("Gemini 키 없음 (GEMINI_API_KEYS/GEMINI_API_KEY)")
-    model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
-    # 출력예산은 '사고 토큰 + 본문'이 함께 쓴다(2026-09-02 실측: thoughtsTokenCount 2468).
-    # 8192로는 후보가 장황할 때 사고가 예산을 먹고 JSON이 중간에 잘려 parse 실패했다.
-    # ①상한 상향 ②사고예산에 별도 캡을 걸어 본문 몫을 보장 ③잘림을 조용히 넘기지 말고 예외로 올림.
-    max_out = int(os.environ.get("GEMINI_MAX_OUTPUT_TOKENS", "32768"))
-    think_budget = int(os.environ.get("GEMINI_THINKING_BUDGET", "8192"))
-    body = json.dumps({
-        "system_instruction": {"parts": [{"text": system}]},
-        "contents": [{"role": "user", "parts": [{"text": user}]}],
-        "generationConfig": {"temperature": 0, "maxOutputTokens": max_out,
-                             "responseMimeType": "application/json",
-                             "thinkingConfig": {"thinkingBudget": think_budget}},
-    }).encode("utf-8")
-    resp, _used = gemini_keys.post_generate(body, model=model, timeout=timeout)
-    cand = resp["candidates"][0]
-    parts = cand.get("content", {}).get("parts", [])
-    text = "\n".join(p["text"] for p in parts if "text" in p)
-    fr = cand.get("finishReason")
-    if fr and fr != "STOP":
-        # MAX_TOKENS·SAFETY·RECITATION 등 — 본문이 불완전하다. 조용한 부분출력 금지(G12 취지).
-        u = resp.get("usageMetadata", {})
-        raise RuntimeError(
-            f"gemini finishReason={fr} (사고 {u.get('thoughtsTokenCount', 0)} tok / "
-            f"본문 {u.get('candidatesTokenCount', 0)} tok / 상한 {max_out}) — 응답 불완전")
+def call_qwen(system: str, user: str, timeout: int = 600) -> str:
+    """로컬 qwen3(ollama) — 2026-09-06 gemini(API키·generativelanguage) 은퇴 후 무인 기본 판정 엔진.
+    Qwen 계보라 cdx(OpenAI) 공격·gemma4(Google Gemma) 방어와 3계열 탈상관 유지. 헤드리스 안전(키링 없음).
+    qwen_review.py와 같은 로컬 API 규약: think=false(사고블록 억제), num_ctx 8192. llm_lock은 호출측(ollama 단일창구)."""
+    import urllib.request, urllib.error
+    model = os.environ.get("AHA_QWEN_MODEL", os.environ.get("QWEN_REVIEW_MODEL", "qwen3:8b"))
+    url = os.environ.get("OLLAMA_HOST_URL", "http://localhost:11434") + "/api/generate"
+    prompt = f"{system}\n\n[DATA]\n{user}\n\nRespond with JSON only. No prose, no markdown fence."
+    body = json.dumps({"model": model, "prompt": prompt, "stream": False, "think": False,
+                       "format": "json", "options": {"num_ctx": 8192, "temperature": 0}}).encode()
+    req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            text = json.loads(r.read()).get("response", "")
+    except urllib.error.URLError:
+        subprocess.run(["ollama", "list"], capture_output=True, timeout=60)  # 데몬 깨우기 1회
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            text = json.loads(r.read()).get("response", "")
+    text = (text or "").strip()
+    if not text:
+        raise RuntimeError(f"qwen({model}) empty response")
     return text
 
 
@@ -196,6 +189,6 @@ def call_agy(system: str, user: str, timeout: int = 120) -> str:
 
 def call_engine(engine: str, system: str, user: str) -> str:
     if engine == "cdx":    return call_cdx(system, user)
-    if engine == "gemini": return call_gemini(system, user)
+    if engine == "qwen":   return call_qwen(system, user)
     if engine == "agy":    return call_agy(system, user)
     raise ValueError(f"unknown engine: {engine}")

@@ -1,6 +1,21 @@
 #!/usr/bin/env python3
 """
-PreToolUse 차단훅 — egress-guard v10 (2026-09-03) — v9 + URL 경로 세그먼트 해시 오탐 제외.
+PreToolUse 차단훅 — egress-guard v11 (2026-09-08) — v10 + matweb MatGUID 오탐 제외.
+
+v11: 재질 물성 사이트 MatWeb 의 데이터시트 URL 이 쿼리스트링에 32자 16진 식별자를 싣는다
+(www.matweb.com/search/DataSheet.aspx?MatGUID=<hex32>). v10 이 경로부 다이제스트만 예외로
+뺐고 쿼리스트링은 의도적으로 D1 로 남겼기 때문에, 이 URL 이 시크릿 동반으로 차단됐다
+(2026-09-08 실측, 재질 물성 조사 중 2건). 쿼리스트링 16진을 일반 허용하면
+정작 진짜 유출 경로(?api_key=<hex> · ?token=<hex>)가 열리므로 그렇게 하지 않는다.
+대신 "호스트가 matweb.com 계열이고 그 16진이 MatGUID 파라미터 값 전체"인 경우만 뺀다 —
+두 조건이 모두 맞아야 하며, 하나라도 어긋나면 그대로 D1 이다.
+막히는 우회: 호스트 위장(matweb.com.evil.com)·경로에 matweb 문자열만 넣기·같은 URL 의
+다른 파라미터에 실은 16진·값의 일부만 16진인 경우. 전부 계속 차단된다.
+남는 구멍: matweb.com 자체를 반출 통로로 쓰는 경우(MatGUID 자리에 32자 16진 비밀을 실어
+보내기). 도메인 신뢰를 전제하는 예외라 이 구멍은 설계상 남는다 — 예외를 넓히지 말 것.
+회귀: a0/parity_check.py V11_CASES(오탐 1·진양성 3).
+
+v10: v9 + URL 경로 세그먼트 해시 오탐 제외.
 
 v10: 콘텐츠 해시가 경로 세그먼트로 박힌 CDN URL(www-cdn.anthropic.com/<sha1>/x.pdf 류)을
 범용 16진 규칙(32자 이상)이 시크릿 리터럴로 오인해 WebFetch·curl 을 D1 로 막았다
@@ -124,6 +139,43 @@ def _is_path_segment_hash(m, surface: str, path_spans) -> bool:
     for ps, pe in path_spans:
         if ps < s and e <= pe and surface[s - 1] == "/" \
                 and (e == pe or surface[e] in "/."):
+            return True
+    return False
+
+
+# --- v11: matweb MatGUID 한정 예외 -------------------------------------------
+# 도메인 화이트리스트를 여는 것이 아니라, "이 호스트의 이 파라미터" 하나만 연다.
+_MATWEB_HOST = re.compile(r"^(?:[\w.-]+\.)?matweb\.com$", re.I)
+_MATWEB_PARAM = re.compile(r"[?&]MatGUID=$", re.I)
+
+
+def _url_spans_host(surface: str):
+    """표면 안 각 URL 의 (시작, 끝, 호스트). 호스트는 자격정보·포트를 뗀 것."""
+    out = []
+    for m in _URL_SPAN.finditer(surface):
+        url = m.group(0)
+        h = url[url.find("://") + 3:]
+        for stop in "/?#":
+            i = h.find(stop)
+            if i >= 0:
+                h = h[:i]
+        h = h.split("@")[-1].split(":")[0]
+        out.append((m.start(), m.end(), h))
+    return out
+
+
+def _is_matweb_guid(m, surface: str, url_spans) -> bool:
+    """16진 매치가 matweb.com 계열 URL 의 MatGUID 파라미터 '값 전체'인가.
+    호스트·파라미터명·값 경계 셋이 모두 맞아야 한다. 하나라도 어긋나면 시크릿 판정 유지."""
+    s, e = m.span()
+    for us, ue, host in url_spans:
+        if not (us <= s and e <= ue):
+            continue
+        if not _MATWEB_HOST.match(host):
+            continue
+        if not _MATWEB_PARAM.search(surface[us:s]):
+            continue
+        if e == ue or surface[e] in "&#":
             return True
     return False
 # ---------------------------------------------------------------------------
@@ -258,13 +310,17 @@ def _touches_anchor(surface: str) -> bool:
 
 def _has_secret(surface: str) -> bool:
     """셸 env 참조($VAR)만 있는 매치는 리터럴 시크릿이 아니다(v1과 동일 규칙).
-    [v10] 범용 16진 매치가 URL 경로 세그먼트 전체를 이루는 다이제스트면 콘텐츠 해시로 본다."""
+    [v10] 범용 16진 매치가 URL 경로 세그먼트 전체를 이루는 다이제스트면 콘텐츠 해시로 본다.
+    [v11] 범용 16진 매치가 matweb.com 계열 URL 의 MatGUID 파라미터 값이면 공개 식별자로 본다."""
     path_spans = _url_path_spans(surface)
+    url_spans = _url_spans_host(surface)
     for pat in _SECRET_RULES:
         for m in pat.finditer(surface):
             if "$" in m.group(0):
                 continue
             if pat is _HEX_RULE and path_spans and _is_path_segment_hash(m, surface, path_spans):
+                continue
+            if pat is _HEX_RULE and url_spans and _is_matweb_guid(m, surface, url_spans):
                 continue
             return True
     return False

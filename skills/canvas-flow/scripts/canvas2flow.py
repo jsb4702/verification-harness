@@ -170,7 +170,7 @@ _EX = {"nodes": [
     {"id": "s1", "type": "text", "x": 340, "y": 0, "width": 300, "height": 150,
      "text": "#스킬\n스킬: vdi2230\n위 자료로 예압·조임마진 αA·체결 안전계수 검토"},
     {"id": "s2", "type": "text", "x": 340, "y": 220, "width": 300, "height": 150,
-     "text": "#스킬\n스킬: gemini-review\n상류 vdi2230 계산 결과를 이종 교차검증"}],
+     "text": "#스킬\n스킬: agy\n상류 vdi2230 계산 결과를 검증모드로 이종 교차검증"}],
     "edges": [{"id": "e1", "fromNode": "d", "toNode": "s1"},
               {"id": "e2", "fromNode": "s1", "toNode": "s2"},
               {"id": "e3", "fromNode": "s2", "toNode": "f"}]}

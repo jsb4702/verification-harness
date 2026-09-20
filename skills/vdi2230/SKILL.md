@@ -19,4 +19,4 @@ description: VDI 2230 볼트 체결 설계·계산. 예압(Fmin/Fmax), 조임마
 
 ## 출력표
 FM | σred | MA | SA | FKR | αA · [규격근거] 🟢 VDI 2230 Part 1 & 2(2015)
-→ 체결력=안전임계: G9 2단(오차범위) + gemini-review 이종검증 권고.
+→ 체결력=안전임계: G9 2단(오차범위) + agy 검증모드 이종검증 권고(민감건은 parallel-verify sensitive:true 로컬).
