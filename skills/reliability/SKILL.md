@@ -19,4 +19,4 @@ description: 신뢰성·내구성·환경 설계. MTBF 예측, 피로수명(Mine
 - Vent(Gore-Tex), N₂/Desiccant
 
 ## 규율
-피로·진동응답·임계변형 = **안전임계** → G9 2단(오차범위)+gemini-review 이종검증. 물성 실측값은 web_search/MMPDS 확인.
+피로·진동응답·임계변형 = **안전임계** → G9 2단(오차범위)+agy 검증모드 이종검증(민감건은 parallel-verify sensitive:true 로컬). 물성 실측값은 web_search/MMPDS 확인.
