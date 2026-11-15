@@ -1,6 +1,6 @@
 export const meta = {
   name: 'parallel-verify',
-  description: 'agy(Antigravity CLI·Gemini 3.1 Pro, Google) + 로컬 Hermes(gemma4) + cdx(Codex/OpenAI) 3계열 병렬 교차검증 후 합산 판정. 기본 3슬롯이 서로 다른 계보라 탈상관 성립. sensitive:true(또는 defense:true)면 외부로 나가는 슬롯을 전부 제외(agy·cdx·nvidia·openrouter)하고 로컬 2계열 Hermes(gemma4)+qwen3(Qwen)로만 검증 — 데이터가 기기 밖으로 안 나간다. 2026-09-06 gemini-review(API키) 은퇴로 일반모드 슬롯1=agy(구독 CLI), allow_agy 옵트인 소멸. 이종성 미달 시 cross_verified:false 강제노출. 안전임계 답변·설계판단·인과주장 반박에 사용.',
+  description: 'agy(Antigravity CLI·Gemini 4 Argon, Google) + 로컬 Hermes(gemma4) + cdx(Codex/OpenAI) 3계열 병렬 교차검증 후 합산 판정. 기본 3슬롯이 서로 다른 계보라 탈상관 성립. sensitive:true(또는 defense:true)면 외부로 나가는 슬롯을 전부 제외(agy·cdx·nvidia·openrouter)하고 로컬 2계열 Hermes(gemma4)+qwen3(Qwen)로만 검증 — 데이터가 기기 밖으로 안 나간다. 2026-09-06 gemini-review(API키) 은퇴로 일반모드 슬롯1=agy(구독 CLI), allow_agy 옵트인 소멸. 이종성 미달 시 cross_verified:false 강제노출. 안전임계 답변·설계판단·인과주장 반박에 사용.',
   phases: [
     { title: 'Verify', detail: '3계열 실모델 병렬 검증 — 일반=agy·Hermes·cdx / 민감=Hermes·qwen3 로컬 2계열' },
     { title: 'Adjudicate', detail: '불일치 교차판정' },
@@ -33,7 +33,7 @@ const allowOR = _args.allow_openrouter === true && !sensitive
 // NVIDIA NIM(build.nvidia.com) 3번째 이종슬롯. 무료티어=프로바이더 데이터활용 가능 →
 // 사내기밀·민감 데이터 금지, 기본 OFF. 켜면 agy+Hermes+cdx에 nvidia가 더해져 4슬롯.
 const allowNvidia = _args.allow_nvidia === true && !sensitive
-// 2026-09-06: gemini-review(API키·generativelanguage 무료티어) 은퇴. 일반모드 슬롯1 = agy CLI(Antigravity 구독, Gemini 3.1 Pro).
+// 2026-09-06: gemini-review(API키·generativelanguage 무료티어) 은퇴. 일반모드 슬롯1 = agy CLI(Antigravity 구독, Gemini 4 Argon).
 // 같은 Google 계보라 계열 수는 종전과 동일(Google + 로컬 Gemma + OpenAI). allow_agy 옵트인은 슬롯1 승격으로 소멸(넘겨도 무시·중복 스폰 안 함).
 // 키링 OAuth 선행(대화형 agy 1회 로그인). 무인(launchd) 환경에선 간헐 빈응답 실측(헬스루프 08-24·09-05 FAIL) — 실패 시 슬롯1 공백으로 노출되고 Hermes+cdx가 이종성을 받친다.
 const allowAgy = false  // 잔존 참조 호환용 상수 — 옵트인 슬롯 아님
@@ -96,7 +96,7 @@ const SLOT_PROMPT = (modelName, scriptPath, tmpFile) => `너는 교차검증 실
 
 실행 절차:
 1. [검토대상] 텍스트를 Write 툴로 ${tmpFile}에 그대로 저장(가공·요약 금지, 원문 verbatim).
-2. Bash로 실행: python3 ${scriptPath} ${tmpFile}
+2. Bash로 실행(Bash timeout 파라미터 240000 지정 — agy 스크립트 상한 180s): python3 ${scriptPath} ${tmpFile}
 3. stdout(=${modelName}의 비평)을 읽고 구조화:
    - 반증/오류 지적 → status:refuted, severity:ERROR(중대)/WARN
    - 확인됨 → confirmed / 알 수 없음 → unverified
@@ -113,7 +113,7 @@ ${context ? `\n[배경]\n${context}` : ""}`
 const SCRIPTS = {
   openrouter: "~/.claude/skills/groq-review/scripts/openrouter_review.py",
   nvidia:     "~/.claude/skills/groq-review/scripts/nvidia_review.py",
-  agy:        "~/.claude/skills/groq-review/scripts/agy_review.py",  // Antigravity CLI Gemini 3.1 Pro(키링 OAuth) — 2026-09-06 일반모드 슬롯1
+  agy:        "~/.claude/skills/groq-review/scripts/agy_review.py",  // Antigravity CLI Gemini 4 Argon(키링 OAuth) — 2026-09-06 일반모드 슬롯1
   cdx:        "~/.claude/skills/groq-review/scripts/cdx_review.py",  // Codex CLI OpenAI GPT(~/.codex OAuth)
   hermes:     "~/.claude/skills/groq-review/scripts/hermes_review.py",  // 로컬 gemma4-hermes — 2026-09-01 기본 슬롯2로 승격(무료·오프라인·민감데이터 로컬보존)
   qwen:       "~/.claude/skills/groq-review/scripts/qwen_review.py",  // 로컬 qwen3:8b — 2026-09-04 민감모드 슬롯1(Qwen 계보, Hermes의 Gemma 계보와 분리)
@@ -132,11 +132,11 @@ const slotThunks = [
         900_000, "qwen"  // 로컬 2슬롯은 llm_lock으로 직렬화된다(ollama 단일창구 경합 회피) → Hermes 점유시간만큼 대기가 얹힌다
       ).catch(() => null)
     : () => withTimeout(
-        capture(agent(SLOT_PROMPT("agy CLI(Gemini 3.1 Pro, Antigravity)", SCRIPTS.agy, "/tmp/_pv_agy.txt"), {
+        capture(agent(SLOT_PROMPT("agy CLI(Gemini 4 Argon, Antigravity)", SCRIPTS.agy, "/tmp/_pv_agy.txt"), {
           label: "agy-verify", phase: "Verify", schema: VERIFY_SCHEMA,
           agentType: "general-purpose", effort: "high"
         }), holders.agy),
-        300_000, "agy"  // agy 실측 22.7s(리뷰프롬프트)·에이전트 전체 100.3s(wf_10061afb) + 스크립트 상한 120s + 여유. 상한=barrier 대기·폴백판단 기준일 뿐, 늦은 결과는 홀더 회수
+        300_000, "agy"  // 09-21 agy_review 상한 150s+30s(웹검색 도구 허용), 슬롯 Bash 240s. agy 실측 22.7s(리뷰프롬프트)·에이전트 전체 100.3s(wf_10061afb) + 스크립트 상한 120s + 여유. 상한=barrier 대기·폴백판단 기준일 뿐, 늦은 결과는 홀더 회수
       ).catch(() => null),
   () => withTimeout(
     capture(agent(SLOT_PROMPT("로컬 Hermes(gemma4-hermes)", SCRIPTS.hermes, "/tmp/_pv_hermes.txt"), {

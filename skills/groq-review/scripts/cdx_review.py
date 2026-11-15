@@ -19,10 +19,10 @@ import json
 import tempfile
 import subprocess
 
-CODEX_BIN = os.environ.get(
-    "CODEX_BIN",
-    os.path.expanduser("~/.codex/plugins/.plugin-appserver/codex"),
-)
+# 2026-10-01: 코덱스 앱 갱신으로 실행 파일이 codex-cli/bin/ 아래로 이동 — 옛 경로·새 경로 순으로 첫 실재 파일 사용
+_CDX_CANDS = [os.path.expanduser("~/.codex/plugins/.plugin-appserver/codex"),
+              os.path.expanduser("~/.codex/plugins/.plugin-appserver/codex-cli/bin/codex")]
+CODEX_BIN = os.environ.get("CODEX_BIN") or next((c for c in _CDX_CANDS if os.path.exists(c)), _CDX_CANDS[0])
 _CDX_CANON = os.path.expanduser("~/.claude/config/cdx_model.txt")  # 단일소스
 MODEL = os.environ.get("CDX_MODEL") or (open(_CDX_CANON).read().strip() if os.path.exists(_CDX_CANON) else "gpt-5.5")
 PROC_TIMEOUT = int(os.environ.get("CDX_TIMEOUT", "150"))  # 프로세스 wall-clock 상한(초)

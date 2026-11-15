@@ -44,6 +44,21 @@ HASH_GLOBS = ["SKILL.md", "*.md", "*.py", "*.sh", "*.js", "*.ts", "*.json", "*.t
 MAX_CHUNKS = 2
 CHUNK_OVERLAP = 1000
 
+# 재검사 간격·메모리 하한 (2026-10-15)
+RESCAN_HOURS = float(os.environ.get("SKILLGUARD_RESCAN_HOURS", "6"))
+MIN_FREE_PCT = int(os.environ.get("SKILLGUARD_MIN_FREE", "25"))
+
+
+def free_pct():
+    """시스템 가용 메모리 %(memory_pressure). 못 재면 None → 검사 진행."""
+    import re, subprocess
+    try:
+        out = subprocess.run(["/usr/bin/memory_pressure"], capture_output=True, text=True, timeout=30).stdout
+        m = re.search(r"free percentage:\s*(\d+)%", out)
+        return int(m.group(1)) if m else None
+    except Exception:
+        return None
+
 sys.path.insert(0, TOOLDIR)
 
 
@@ -148,10 +163,32 @@ def main():
     man = load_manifest()
     hashes = {d: dir_hash(d) for d in skills}
 
+    deferred = []
     if a.all:
         targets = skills
     else:
-        targets = [d for d in skills if man.get(d, {}).get("hash") != hashes[d]]
+        changed = [d for d in skills if man.get(d, {}).get("hash") != hashes[d]]
+        # 2026-10-15 재검사 간격: 한 번도 검사 안 한 스킬(새로 들어온 것)은 즉시.
+        # 이미 검사한 스킬이 또 바뀐 건 마지막 검사 후 RESCAN_HOURS 가 지나야 다시 태운다.
+        # 이유 — 세션이 고치는 중인 스킬(outline-lock)이 사흘에 36번 재검사돼 매번 4.5 GB 모델을 올렸다.
+        # 미룬 스킬은 manifest 해시를 안 바꾸므로 간격이 지나면 다음 세션에서 반드시 검사된다.
+        now = time.time()
+        targets = []
+        for d in changed:
+            last = man.get(d, {}).get("scanned")
+            try:
+                age_h = (now - datetime.datetime.fromisoformat(last).timestamp()) / 3600 if last else None
+            except ValueError:
+                age_h = None
+            if age_h is not None and age_h < RESCAN_HOURS:
+                deferred.append(d)
+            else:
+                targets.append(d)
+        # 메모리가 빠듯하면 이번엔 통째로 건너뜀(해시 불일치가 남아 다음 세션에서 재시도).
+        fp = free_pct()
+        if targets and fp is not None and fp < MIN_FREE_PCT:
+            deferred += targets
+            targets = []
 
     ts = datetime.datetime.now().isoformat(timespec="seconds")
 
@@ -162,7 +199,7 @@ def main():
         try:
             os.makedirs(os.path.dirname(STAMP), exist_ok=True)
             with open(STAMP, "w", encoding="utf-8") as f:
-                f.write(f"{ts} n_targets={len(targets)} n_skills={len(skills)}\n")
+                f.write(f"{ts} n_targets={len(targets)} n_deferred={len(deferred)} n_skills={len(skills)}\n")
         except OSError:
             pass
 
@@ -176,6 +213,9 @@ def main():
     if a.dry_run:
         print(f"대상 {len(targets)}/{len(skills)}:")
         for d in targets:
+            print("  " + os.path.relpath(d, HOME))
+        print(f"미룸 {len(deferred)}:")
+        for d in deferred:
             print("  " + os.path.relpath(d, HOME))
         return 0
 

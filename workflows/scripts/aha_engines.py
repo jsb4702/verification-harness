@@ -9,7 +9,7 @@ attack(aha_attack.py)·judge(aha_judge.py)가 cdx/qwen(로컬)/agy를 한 곳에
  - groq 엔진은 2026-09-02 폐기. 사유 둘: ①기본 모델 llama-3.3-70b-versatile이 계정에서 소멸(404
    model_not_found 실조회) ②살아있는 대체 모델로 바꿔도 무료등급 분당토큰 한도 8000이 하네스 전문
    요청(8857~9245 tok)보다 작아 413 상시 발생. 구조적으로 이 워크로드를 못 태운다.
- - agy(Gemini 3.1 Pro)는 대화형 opt-in 전용 — 키링 OAuth라 detached bg/launchd서 hang(memory agy-cli-verify-slot).
+ - agy(Gemini 4 Argon)는 대화형 opt-in 전용 — 키링 OAuth라 detached bg/launchd서 hang(memory agy-cli-verify-slot).
    → 기본 엔진 아님. --engine agy 명시 시에만, 그리고 무인이 아님을 호출측이 보장.
  - 모든 엔진은 '구조화 JSON만 출력' 지시로 호출하고 extract_json()으로 견고 파싱.
 """
@@ -30,11 +30,14 @@ if os.path.exists(_secrets):
 import urllib.request, urllib.error
 
 AGY_BIN    = os.environ.get("AGY_BIN", "/opt/homebrew/bin/agy")
-CDX_BIN    = os.environ.get("CODEX_BIN", os.path.expanduser("~/.codex/plugins/.plugin-appserver/codex"))
+# 2026-10-01: 코덱스 앱 갱신으로 실행 파일이 codex-cli/bin/ 아래로 이동 — 옛 경로·새 경로 순으로 첫 실재 파일 사용
+_CDX_CANDS = [os.path.expanduser("~/.codex/plugins/.plugin-appserver/codex"),
+              os.path.expanduser("~/.codex/plugins/.plugin-appserver/codex-cli/bin/codex")]
+CDX_BIN    = os.environ.get("CODEX_BIN") or next((c for c in _CDX_CANDS if os.path.exists(c)), _CDX_CANDS[0])
 _CDX_CANON = os.path.expanduser("~/.claude/config/cdx_model.txt")  # 단일소스(cdx_review.py와 공유)
 CDX_MODEL  = os.environ.get("CDX_MODEL") or (open(_CDX_CANON).read().strip() if os.path.exists(_CDX_CANON) else "")
 _AGY_CANON = os.path.expanduser("~/.claude/config/agy_model.txt")  # 단일소스
-AGY_MODEL  = os.environ.get("AGY_MODEL") or (open(_AGY_CANON).read().strip() if os.path.exists(_AGY_CANON) else "Gemini 3.1 Pro (High)")
+AGY_MODEL  = os.environ.get("AGY_MODEL") or (open(_AGY_CANON).read().strip() if os.path.exists(_AGY_CANON) else "gemini-4-argon-medium")
 def extract_json(text: str):
     """모델 출력에서 첫 균형 JSON( [..] 또는 {..} ) 블록을 뽑아 파싱. 실패 시 None."""
     if not text:
@@ -167,24 +170,15 @@ def call_qwen(system: str, user: str, timeout: int = 600) -> str:
 
 
 def call_agy(system: str, user: str, timeout: int = 120) -> str:
-    """agy(Gemini 3.1 Pro) — 대화형 opt-in 전용. --sandbox 필수(에이전트 하네스 인젝션 완화)."""
+    """agy(Gemini) — 2026-09-21부터 gem_routine 실행기 경유(gem-verify 에이전트·timeout/권한거부 에러 승격·참여 기록).
+    역할은 호출 스크립트로 정한다: aha_judge.py → audit-judge, 그 외 → audit-attack. 모델은 gemini_routine_roles.json 단일소스.
+    무인 실행은 GUI 로그인 세션 필요(키링 OAuth) — 데스크톱 앱 예약 루틴은 이 조건을 충족한다. timeout 인자는 호환용(역할 print_timeout이 우선)."""
     if not os.path.exists(AGY_BIN):
         raise RuntimeError(f"agy not found at {AGY_BIN}")
-    prompt = f"{system}\n\n[DATA]\n{user}"
-    proc = subprocess.run(
-        [AGY_BIN, "--output-format", "json", "--model", AGY_MODEL,
-         "-p", prompt, "--print-timeout", "90s", "--sandbox"],
-        capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
-    out = (proc.stdout or "").strip()
-    if proc.returncode != 0 or not out:
-        raise RuntimeError(f"agy exit {proc.returncode}: {(proc.stderr or out or 'no output')[:300]}")
-    try:
-        env = json.loads(out)
-    except json.JSONDecodeError:
-        raise RuntimeError(f"agy envelope parse failed (flag drift?): {out[:200]}")
-    if env.get("status") != "SUCCESS":
-        raise RuntimeError(f"agy status={env.get('status')}: {str(env)[:200]}")
-    return env.get("response", "").strip()
+    sys.path.insert(0, os.path.expanduser("~/.claude/tools/gemini-routine"))
+    import gem_routine
+    role = "audit-judge" if "judge" in os.path.basename(sys.argv[0]) else "audit-attack"
+    return gem_routine.run_role(role, f"{system}\n\n[DATA]\n{user}")
 
 
 def call_engine(engine: str, system: str, user: str) -> str:

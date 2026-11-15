@@ -3,6 +3,8 @@
 
 baseline : 현재 상태를 SHA-256 매니페스트로 박제 (정당한 변경 후 수동 실행)
 check    : 매니페스트 대조 — 드리프트 시 drift.log 기록 + macOS 알림, exit 1
+           (같은 경보 집합은 알림 억제·미해결이면 하루 1회 재알림)
+accept P…: 출처 확인한 경로만 기준선 반영 (항목별 사람 승인용)
 
 위협모델: 같은 계정으로 도는 외부 에이전트(Antigravity/agy 등)의
 ~/.claude 크리티컬 파일 무단 수정. 판정은 사람게이트 — 여기선 탐지·알림만.
@@ -20,6 +22,13 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 BASELINE = os.path.join(HERE, "baseline.json")
 DRIFT_LOG = os.path.join(HERE, "drift.log")
 NTFY = f"{HOME}/.claude/scripts/ntfy.sh"
+# 2026-10-08 재알림 억제: WatchPaths(ThrottleInterval 10)가 감시 경로 접촉마다 check를 돌리는데
+# 같은 드리프트 집합을 매번 다시 알려 하루 600~1300건 ntfy 발사 → ntfy.sh 공용서버 429로
+# 다른 하네스 알림(모델 레이더·heartbeat)까지 전멸(09-28~10-08 ntfy-fail.log 8,556건 실측).
+# 경보 집합 서명(경로+현재 해시)이 같으면 알림·drift.log 상세를 생략하고, 미해결이면 REMIND_SEC마다 1회 재알림.
+# 서명에 현재 해시를 넣으므로 이미 드리프트한 파일을 또 바꾸면 서명이 바뀌어 즉시 다시 알린다.
+ALERT_STATE = os.path.join(HERE, "alert_state.json")
+REMIND_SEC = 24 * 3600
 
 # 2026-08-31 등급분리: 하네스를 개발하는 한 상시 바뀌는 설정 4종이 변조감시에 섞여 있어
 # 기준선을 맞춰도 며칠 만에 재드리프트 → 영구 알람포화(08-16 기준선이 0.0일 만에 재발 실측).
@@ -165,6 +174,39 @@ def cmd_baseline():
     print(f"baseline: {len(snap)} files -> {BASELINE}")
 
 
+def cmd_accept(paths):
+    # 2026-10-08: 사람이 출처를 확인한 경로만 기준선에 반영한다. baseline(전체 재박제)은
+    # 미확인 변경까지 함께 세탁하므로, 항목별 승인 흐름은 이 하위명령으로만 한다.
+    with open(BASELINE, encoding="utf-8") as f:
+        doc = json.load(f)
+    base = doc["files"]
+    ts = datetime.now().isoformat(timespec="seconds")
+    done = []
+    for p in paths:
+        p = os.path.abspath(os.path.expanduser(p))
+        if os.path.isfile(p):
+            h = sha256(p)
+            if h.startswith("UNREADABLE"):
+                print(f"거부(판독불가): {p}", file=sys.stderr)
+                continue
+            base[p] = h
+            done.append(f"  = {p} {h[:12]}")
+        elif p in base:
+            del base[p]
+            done.append(f"  - {p} (삭제 승인)")
+        else:
+            print(f"건너뜀(기준선·디스크 모두 없음): {p}", file=sys.stderr)
+    if not done:
+        return 1
+    doc["updated"] = ts
+    with open(BASELINE, "w", encoding="utf-8") as f:
+        json.dump(doc, f, ensure_ascii=False, indent=1)
+    with open(DRIFT_LOG, "a", encoding="utf-8") as f:
+        f.write(f"[{ts}] ACCEPTED {len(done)}건 (사람 승인·항목별)\n" + "\n".join(done) + "\n")
+    print(f"accepted {len(done)}")
+    return 0
+
+
 def notify(msg):
     try:
         subprocess.run(["osascript", "-e",
@@ -231,16 +273,90 @@ def cmd_check():
         doc["updated"] = ts
         with open(BASELINE, "w", encoding="utf-8") as f:
             json.dump(doc, f, ensure_ascii=False, indent=1)
+    state = load_state()
     if not alerts:
+        if state:
+            with open(DRIFT_LOG, "a", encoding="utf-8") as f:
+                f.write(f"[{ts}] DRIFT 해소 (직전 alert={state.get('n')}·억제 {state.get('suppressed', 0)}회)\n")
+            save_state(None)
         print(f"clean (recorded {len(records)})" if records else "clean")
         return 0
-    report = f"[{ts}] DRIFT alert={len(alerts)} recorded={len(records)}\n" + "\n".join(alerts)
+    # 삭제 항목은 now에 해시가 없으므로 DELETED 표지로 서명에 넣는다
+    sig = hashlib.sha256("\n".join(
+        f"{a}|{now.get(a[4:], 'DELETED')}" for a in alerts).encode()).hexdigest()
+    epoch = datetime.now().timestamp()
+    if state and state.get("sig") == sig and epoch - state.get("last_notify", 0) < REMIND_SEC:
+        state["suppressed"] = state.get("suppressed", 0) + 1
+        save_state(state)
+        print(f"[{ts}] DRIFT 동일 집합 alert={len(alerts)} — 알림 억제 {state['suppressed']}회째 (최초 {state.get('first_seen')})")
+        return 1
+    remind = bool(state and state.get("sig") == sig)
+    report = f"[{ts}] DRIFT alert={len(alerts)} recorded={len(records)}" \
+             + (f" (미해결 재알림·최초 {state.get('first_seen')})" if remind else "") + "\n" + "\n".join(alerts)
     with open(DRIFT_LOG, "a", encoding="utf-8") as f:
         f.write(report + "\n")
     print(report)
+    save_state({"sig": sig, "n": len(alerts), "last_notify": epoch, "suppressed": 0,
+                "first_seen": state.get("first_seen", ts) if remind else ts})
     # 공용 ntfy 경유라 경로·파일명 미포함 — 건수만 (상세는 로컬 drift.log)
-    notify(f"크리티컬 파일 {len(alerts)}건 변경 감지 — 맥 drift.log 확인")
+    notify(f"크리티컬 파일 {len(alerts)}건 변경 {'미해결(하루 1회 재알림)' if remind else '감지'} — 맥 drift.log 확인")
     return 1
+
+
+def load_state():
+    # 깨진 상태 파일은 "상태 없음"으로 본다 = 알림을 내는 쪽으로 실패(억제 쪽으로 실패하면 안 됨)
+    try:
+        with open(ALERT_STATE, encoding="utf-8") as f:
+            st = json.load(f)
+        return st if isinstance(st, dict) and "sig" in st else None
+    except Exception:
+        return None
+
+
+ERROR_STATE = os.path.join(HERE, "error_state.json")
+
+
+def notify_error(e):
+    # 2026-10-09: 내부오류 알림도 드리프트와 같은 폭주 경로였다 — WatchPaths 발동마다 같은 예외로
+    # 죽으면 10초마다 알림. 같은 예외(종류+메시지)는 REMIND_SEC마다 1회만 알린다.
+    # 상태 파일을 읽거나 쓰지 못하면 알림 쪽으로 실패(최후 방어선은 ntfy.sh 발송 상한).
+    sig = hashlib.sha256(f"{type(e).__name__}:{e}"[:300].encode()).hexdigest()
+    epoch = datetime.now().timestamp()
+    try:
+        with open(ERROR_STATE, encoding="utf-8") as f:
+            st = json.load(f)
+        if st.get("sig") == sig and epoch - st.get("last_notify", 0) < REMIND_SEC:
+            st["suppressed"] = st.get("suppressed", 0) + 1
+            with open(ERROR_STATE, "w", encoding="utf-8") as f:
+                json.dump(st, f)
+            return
+    except Exception:
+        pass
+    notify(f"integrity-guard 자체 오류 — 감시 미수행 ({type(e).__name__})")
+    try:
+        with open(ERROR_STATE, "w", encoding="utf-8") as f:
+            json.dump({"sig": sig, "last_notify": epoch, "suppressed": 0,
+                       "error": f"{type(e).__name__}: {e}"[:300]}, f, ensure_ascii=False)
+    except Exception:
+        pass
+
+
+def clear_error_state():
+    try:
+        os.remove(ERROR_STATE)
+    except FileNotFoundError:
+        pass
+
+
+def save_state(st):
+    if st is None:
+        try:
+            os.remove(ALERT_STATE)
+        except FileNotFoundError:
+            pass
+        return
+    with open(ALERT_STATE, "w", encoding="utf-8") as f:
+        json.dump(st, f, ensure_ascii=False)
 
 
 if __name__ == "__main__":
@@ -251,7 +367,11 @@ if __name__ == "__main__":
         if cmd == "baseline":
             cmd_baseline()
         elif cmd == "check":
-            sys.exit(cmd_check())
+            rc = cmd_check()
+            clear_error_state()   # 정상 수행 = 오류 해소 → 다음 오류는 처음 것으로 알림
+            sys.exit(rc)
+        elif cmd == "accept" and len(sys.argv) > 2:
+            sys.exit(cmd_accept(sys.argv[2:]))
         else:
             print(__doc__)
             sys.exit(2)
@@ -259,5 +379,5 @@ if __name__ == "__main__":
         raise
     except Exception as e:
         print(f"integrity-guard 내부오류(감시 미수행): {type(e).__name__}: {e}", file=sys.stderr)
-        notify(f"integrity-guard 자체 오류 — 감시 미수행 ({type(e).__name__})")
+        notify_error(e)
         sys.exit(3)

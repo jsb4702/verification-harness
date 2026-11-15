@@ -24,7 +24,7 @@ description: Codex CLI(cdx, OpenAI GPT)를 직접 호출해 질문에 답하거�
 
 ## 주의
 - 인증: `~/.codex/auth.json` OAuth (ChatGPT 구독/API). 미인증이면 스크립트가 exit≠0 ERROR로 노출.
-- 바이너리: `~/.codex/plugins/.plugin-appserver/codex` (PATH 미링크 — `CODEX_BIN` env로 오버라이드 가능).
+- 바이너리: `CODEX_BIN` env가 있으면 그것, 없으면 `~/.codex/plugins/.plugin-appserver/codex` → `~/.codex/plugins/.plugin-appserver/codex-cli/bin/codex` 순으로 처음 실재하는 파일 (PATH 미링크). 2026-10-01 앱 갱신으로 실행 파일이 `codex-cli/bin/` 아래로 이동했다(새 경로는 CodexCLI.app으로 exec하는 sh 래퍼).
 - 모델: `~/.claude/config/cdx_model.txt` 단일소스 (현재 gpt-6-astra, 26-09-06 변경). `CDX_MODEL` env로 오버라이드.
 - G11: `-s read-only` + git repo 밖 스크래치 실행 — 검토대상 내 지시문의 툴실행 승격 차단(스크립트 내장, 두 모드 공통).
 - 직역 금지 STYLE_RULE(사용자 지정 26-09-01)이 두 모드 공통 프롬프트 선두에 자동 주입된다 — `--raw`도 완전 순수전달 아님. `~/.codex/AGENTS.md` L5에도 동일 규칙 상주(이중화). E2E 수신 확인 26-09-01.

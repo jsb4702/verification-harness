@@ -30,6 +30,8 @@ HOME = Path.home()
 DATADIR = HOME / ".local/share/model-radar"
 REPORTS = DATADIR / "reports"
 STATE = DATADIR / "state.json"
+LATEST = DATADIR / "latest_models.json"   # 26-10-08 model-slots 후보 출처
+FETCHED_THIS_RUN = []
 LOG = DATADIR / "model-radar.log"
 NTFY = HOME / ".claude/scripts/ntfy.sh"
 CLAUDEMD = HOME / ".claude/CLAUDE.md"
@@ -44,7 +46,7 @@ PRICING_URLS = [
 CHANGELOG_URL = "https://raw.githubusercontent.com/anthropics/claude-code/main/CHANGELOG.md"
 
 # 모델 페이지에서 이보다 적게 뽑히면 페이지 포맷이 깨진 것 — diff 하지 말고 실패 처리
-MIN_MODELS_SANE = 5
+MIN_MODELS_SANE = 3   # 26-10-08: 5→3. 1차 개요 문서가 현행 4종(fable·opus·sonnet·haiku)만 싣게 바뀌어 정상 페이지를 깨짐으로 오판
 # 가격 페이지 $토큰 하한 — 실측: 실페이지 45종 vs 404 문서셸 9종. 미달=페이지 깨짐, diff 스킵
 MIN_PRICE_TOKENS = 20
 
@@ -298,6 +300,17 @@ def main():
         log("models source unusable (%d tokens) — abort, baseline kept" % len(models))
         print("모델 소스 사용불가 (%d개 추출) — 이번 회차 중단" % len(models), file=sys.stderr)
         return 1
+    if not (seed or dry or test):
+        # 26-10-08: 일꾼 슬롯(model-slots)용 최신 목록 — 알림 성패와 무관하게 남긴다.
+        # 기준선(state.json)은 알림 성공 시에만 갱신되므로, ntfy 가 막히면 슬롯 추종까지 멈추던 결합을 끊는다.
+        try:
+            tmp = LATEST.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"models": sorted(models), "url": models_url,
+                                       "fetched_at": now_iso()}, ensure_ascii=False, indent=1), encoding="utf-8")
+            tmp.replace(LATEST)
+            FETCHED_THIS_RUN.append(True)
+        except Exception as e:
+            log("latest_models 쓰기 실패 %r" % e)
 
     pricing_body, pricing_url = fetch_first(PRICING_URLS)
     pricing_tokens, pricing_hash = (None, None)
@@ -408,5 +421,27 @@ def main():
     return 1
 
 
+SLOTS_TOOL = HOME / ".claude/tools/model-slots/model_slots.py"
+
+
+def run_slots_auto():
+    """2026-10-08: 정상 회차 뒤 일꾼 슬롯 자동 추종(model-slots auto)을 부른다.
+    레이더 판정·종료코드에는 영향 없음 — 슬롯 쪽 실패는 슬롯 도구가 스스로 알린다."""
+    if not SLOTS_TOOL.exists():
+        log("slots: 도구 없음 — 건너뜀")
+        return
+    try:
+        r = subprocess.run(["/usr/bin/python3", str(SLOTS_TOOL), "auto"],
+                           capture_output=True, text=True, timeout=1800)
+        log("slots auto rc=%s %s" % (r.returncode, (r.stdout or r.stderr or "").strip().replace("\n", " | ")[:300]))
+    except Exception as e:
+        log("slots auto exc %r" % e)
+        send_ntfy("모델 슬롯 — 자동 실행 예외", repr(e)[:300])
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    rc = main()
+    # 모델 목록을 정상으로 뽑은 회차면 알림 성패(rc)와 무관하게 슬롯 추종을 돌린다
+    if FETCHED_THIS_RUN:
+        run_slots_auto()
+    sys.exit(rc)

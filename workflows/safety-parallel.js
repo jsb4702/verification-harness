@@ -1,10 +1,10 @@
 export const meta = {
   name: 'safety-parallel',
-  description: '안전임계 설계판단: 전제추출+메인답변 병렬 → 자가교차 → 실제 이종모델(gemini+groq) 교차검증 합성. FoS·응력·체결력·열·피로·진동 결론에 사용.',
+  description: '안전임계 설계판단: 전제추출+메인답변 병렬 → 자가교차 → parallel-verify 중첩 호출로 실모델 이종 교차검증 합성. FoS·응력·체결력·열·피로·진동 결론에 사용.',
   phases: [
     { title: 'Parallel', detail: '전제추출 + 메인답변 동시 실행' },
     { title: 'CrossCheck', detail: '전제 위반 여부 자가교차' },
-    { title: 'HeteroVerify', detail: 'gemini+groq 실모델 이종 교차검증' },
+    { title: 'HeteroVerify', detail: 'parallel-verify 중첩 호출 — 실모델 이종 교차검증' },
   ],
 }
 
@@ -104,7 +104,9 @@ const safe       = crossResult?.safe ?? true
 
 phase('HeteroVerify')
 
-// ── 실제 이종모델(gemini+groq) 교차검증 합성 (하네스 L0: 안전임계 → 이종검증 의무) ──
+// ── 실모델 이종 교차검증 합성 (하네스 L0: 안전임계 → 이종검증 의무) ──
+// 슬롯 구성은 parallel-verify.js가 단독 소유한다(일반=agy·Hermes·cdx / 민감=로컬 2계열).
+// 여기서 엔진명을 다시 적지 않는 이유 = 슬롯 교체 때 두 파일이 어긋나는 걸 막기 위해서다.
 // 자가교차(같은 모델)는 상관오류를 못 잡으므로, 메인답변을 실모델 2종으로 탈상관 검증.
 // parallel-verify.js를 1단 중첩 호출(scriptPath 방식 — name: 캐시이슈 회피).
 let hetero = null
@@ -158,5 +160,5 @@ return {
   },
   self_cross:  { safe, violations },
   hetero:      hetero ? { verdict: hetero.verdict, cross_verified: hetero.cross_verified, heterogeneity: hetero.heterogeneity, adjudication: hetero.adjudication } : null,
-  ...(heteroDegraded ? { hetero_degraded: hetero?.degrade_warning ?? "이종검증 미달성(합성호출 실패 또는 실모델<2) — 안전결론은 자가교차만 반영, 이종 탈상관 미확보. 메인세션 gemini-review로 보강 권고." } : {}),
+  ...(heteroDegraded ? { hetero_degraded: hetero?.degrade_warning ?? "이종검증 미달성(합성호출 실패 또는 실모델<2) — 안전결론은 자가교차만 반영, 이종 탈상관 미확보. 메인세션 agy 검증모드로 보강 권고(민감건은 parallel-verify sensitive:true 로컬)." } : {}),
 }

@@ -15,7 +15,7 @@ description: 사실주장 밀도 높은 답변의 미묘한 오류를 탈상관 
 
 ### 계층형 이종검증 (Groq + Gemini 캐스케이드)
 1. **1차 스크리닝 → Groq**(`groq-review`, llama-3.3-70b, 빠름·쌈): 명백한 오류 솎기. 단 약한 모델이라 단독반박=권위 아님, "조사 플래그"로만.
-2. **권위 교차검증 → agy**(`agy` 스킬 검증모드, Gemini 3.1 Pro): 안전임계 또는 1차가 플래그한 건. 더 강함. 민감건은 외부 금지 → parallel-verify sensitive:true.
+2. **권위 교차검증 → agy**(`agy` 스킬 검증모드, Gemini 4 Argon): 안전임계 또는 1차가 플래그한 건. 더 강함. 민감건은 외부 금지 → parallel-verify sensitive:true.
 3. **삼각측량**(안전임계만): Claude≠Gemini 갈리면 Groq 표로 판정. 2:1 다수 + 근거 우선.
 4. **폴백**: Gemini 429/503 실패 시 Groq를 주검증자로 대체.
 - 상관오류(셋 다 공유하는 오개념)는 못 잡음 → 안전임계 최종은 1차문헌+인간.

@@ -40,11 +40,13 @@ from img_qa import STANDARD  # noqa: E402  표준 실패유형 6종 — 검수�
 OUT_DIR = os.path.expanduser(os.environ.get("IMG_OUT_DIR", "~/ai-images"))
 QA_DIR = os.path.join(OUT_DIR, ".qa")
 JOB_DIR = os.path.join(QA_DIR, "jobs")
-CODEX_BIN = os.environ.get(
-    "CODEX_BIN",
-    os.path.expanduser("~/.codex/plugins/.plugin-appserver/codex"),
-)
+# 2026-10-01: 코덱스 앱 갱신으로 실행 파일이 codex-cli/bin/ 아래로 이동 — 옛 경로·새 경로 순으로 첫 실재 파일 사용
+_CDX_CANDS = [os.path.expanduser("~/.codex/plugins/.plugin-appserver/codex"),
+              os.path.expanduser("~/.codex/plugins/.plugin-appserver/codex-cli/bin/codex")]
+CODEX_BIN = os.environ.get("CODEX_BIN") or next((c for c in _CDX_CANDS if os.path.exists(c)), _CDX_CANDS[0])
 AGY_BIN = os.environ.get("AGY_BIN", "/opt/homebrew/bin/agy")
+_AGY_CANON = os.path.expanduser("~/.claude/config/agy_model.txt")  # 단일소스(2026-10-25 추가 — 전엔 agy 기본 모델로 돌았음)
+AGY_MODEL = os.environ.get("AGY_MODEL") or (open(_AGY_CANON).read().strip() if os.path.exists(_AGY_CANON) else "gemini-4-argon-medium")
 PROC_TIMEOUT = int(os.environ.get("IMG_TIMEOUT", "300"))      # 단발 생성 실측 ~50-120s
 QA_TIMEOUT = int(os.environ.get("IMG_QA_TIMEOUT", "600"))     # 루프(최대 3생성+검수) 상한
 MAX_JOB_ATTEMPTS = 3   # 같은 job으로 3회 넘게 돌리면 차단 — 방향 재확인 없는 복불복 반복 금지
@@ -135,7 +137,7 @@ def run_agy(prompt: str, name: str) -> subprocess.CompletedProcess:
         f"Image description: {prompt}\n"
         f"Name the image {stem}. Stop right after generating it."
     )
-    cmd = [AGY_BIN, "--sandbox", "-p", task, "--print-timeout", f"{max(PROC_TIMEOUT - 20, 60)}s"]
+    cmd = [AGY_BIN, "--sandbox", "--model", AGY_MODEL, "-p", task, "--print-timeout", f"{max(PROC_TIMEOUT - 20, 60)}s"]
     return subprocess.run(cmd, capture_output=True, text=True,
                           timeout=PROC_TIMEOUT, stdin=subprocess.DEVNULL, cwd=OUT_DIR)
 

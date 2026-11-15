@@ -178,8 +178,19 @@ def cmd_run(a):
         # 오파싱해 낸 에러 메시지 등) strict 디코딩은 UnicodeDecodeError 로 죽고,
         # 실행은 끝났는데 receipt 가 발급되지 않아 실행 확인 자체가 불가능해진다.
         # 타임아웃 경로엔 이미 같은 방어가 있었다 — 정상 경로만 빠져 있었다(2026-09-04 실측).
+        # build-runner 무거운 작업 잠금 fd(BUILD_RUNNER_HEAVY_FD)를 자식에 넘긴다. 기본 close_fds=True 면
+        # 끊겨서, heavy-guard 가 감싼 receipt 안의 runner.py 가 조상이 쥔 잠금을 기다리며 교착한다
+        # (2026-10-03 맥 surface_r1 잠금 재빌드 21분 멈춤). 환경변수는 남는데 fd 만 닫히는 게 원인.
+        pf = ()
+        hv = os.environ.get("BUILD_RUNNER_HEAVY_FD", "")
+        if hv.isdigit():
+            try:
+                os.fstat(int(hv))
+                pf = (int(hv),)
+            except OSError:
+                pass
         proc = subprocess.run(argv, capture_output=True, text=True,
-                              errors="replace", timeout=(a.timeout or None))
+                              errors="replace", timeout=(a.timeout or None), pass_fds=pf)
         out, err, code = proc.stdout, proc.stderr, proc.returncode
     except subprocess.TimeoutExpired as e:
         def _dec(x):

@@ -120,7 +120,9 @@ const results = await pipeline(
       agent(det ? promptDeterministic(c, i, itype) : promptAgentWeb(c, i), {
         label: `verify:${c.type}:${String(c.value).slice(0, 24)}`,
         phase: "Verify", schema: VERDICT_SCHEMA,
-        model: det ? "haiku" : "sonnet", effort: det ? "low" : "medium",
+        // 2026-10-08: 모델 ID 는 model-slots 가 관리(@slot 표식 줄을 model_slots.py sync 가 고쳐 씀 — 손으로 고치지 말 것).
+        // 별칭("haiku")은 Claude Code 버전에 묶여 2.1.289 에선 4.5 로 풀렸다(과거 190건 실측) → 정식 ID 사용.
+        model: det ? "claude-haiku-5-5" /* @slot:haiku */ : "claude-sonnet-5-5" /* @slot:sonnet */, effort: det ? "low" : "medium",
         agentType: "general-purpose",  // Bash(결정론)·web(agent경로) 둘 다 필요
       }),
       90_000, `${c.type}:${c.value}`

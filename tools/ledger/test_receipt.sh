@@ -1,5 +1,5 @@
 #!/bin/bash
-# receipt 회귀시험 — 격리 스토어에서 9케이스.
+# receipt 회귀시험 — 격리 스토어에서 10케이스.
 # 성공/실패/변조/삭제/미발급/사후편집/만료/로그자동첨부/종료코드전파 를 전부 실측한다.
 set -u
 cd "$(dirname "$0")" || exit 1
@@ -77,6 +77,12 @@ expect_match "산출물=1개" "로그 1건 자동 첨부" $R attest --key "시�
 
 echo "[9] run 이 피실행 명령의 종료코드를 그대로 전파"
 expect 7 "종료코드 전파" $R run --key "시험 전파" -- bash -c "exit 7"
+
+echo "[10] build-runner 무거운 작업 잠금 fd(BUILD_RUNNER_HEAVY_FD)가 피실행 명령까지 넘어감 (2026-10-03 맥 교착)"
+exec 9>"$TMP/heavy.lock"
+expect 0 "잠금 fd 상속" env BUILD_RUNNER_HEAVY_FD=9 $R run --key "시험 잠금fd" -- python3 -c "import os; os.fstat(int(os.environ['BUILD_RUNNER_HEAVY_FD']))"
+exec 9>&-
+expect 0 "fd 없는 변수는 무시" env BUILD_RUNNER_HEAVY_FD=9 $R run --key "시험 잠금fd 없음" -- true
 
 echo
 $R stats

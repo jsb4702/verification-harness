@@ -11,7 +11,7 @@ AUDIT = f"{HOME}/.claude/tools/skill-audit/skill-audit.py"
 WORK = pathlib.Path(f"{HOME}/skill-audit-weekly")
 QLOG = WORK / "quality-log.md"
 FIXT = WORK / "fixtures"
-NTFY_TOPIC = "YOUR_NTFY_TOPIC"   # 하네스 ntfy 토픽(26-07-25 로테이션)
+NTFY = f"{HOME}/.claude/scripts/ntfy.sh"   # 2026-10-09: 직접 curl → ntfy.sh 경유(발송 상한·실패 기록 공용)
 QUERIES = ["claude skill", "claude code skill agent", "mcp server skill",
            "claude agent skill", "ai skill toolkit"]
 MAX_CANDIDATES = 6
@@ -106,7 +106,7 @@ def self_improve(flagged, out_dir):
 
 def notify(msg):
     try:
-        sh(["curl", "-s", "-d", msg, f"ntfy.sh/{NTFY_TOPIC}"], timeout=20)
+        sh(["/bin/bash", NTFY, "skill-audit 주간", msg, "default", "mag"], timeout=60)
     except Exception:
         pass
 
@@ -145,7 +145,9 @@ def main():
     if not target:
         report.append("이번 주 리빌드 타겟 없음(플래그 유닛 0). 오디터 헌트 범위/쿼리 로테이션만 수행.")
         (out / "REPORT.md").write_text("\n".join(report))
-        notify(f"skill-audit 주간: 타겟없음 (플래그 {len(all_flagged)}, 비일관 {inc})")
+        # 2026-10-09 알림 축소: 아무 일 없는 주는 보내지 않는다. 판정 비일관만 경고로 남긴다.
+        if inc:
+            notify(f"skill-audit 주간 ⚠️ 판정 비일관 {inc}건 (타겟없음·플래그 {len(all_flagged)})")
         log("타겟 없음 — 종료"); return
 
     repo = target["repo"]; unit_rel = target["unit"]
@@ -195,7 +197,10 @@ def main():
         "> 사람게이트: 리빌드본 검토 후 원하면 INTAKE promote 또는 배포. 자동 반영 없음.",
     ]
     (out / "REPORT.md").write_text("\n".join(report))
-    notify(f"skill-audit 주간 완료: {repo} {track} 리빌드→{verify} (비일관 {inc})")
+    # 2026-10-09 알림 축소: 정상 완료는 보내지 않고 REPORT.md 로만 남긴다.
+    # 재감사가 오류·형식이상·미실행이거나 리빌드본이 여전히 유해/의심, 또는 판정 비일관이면 경고로 보낸다.
+    if inc or any(k in verify for k in ("오류", "이상", "미실행", "MALICIOUS", "SUSPECT")):
+        notify(f"skill-audit 주간 ⚠️ {repo} {track} 리빌드→{verify} (비일관 {inc})")
     log(f"완료. REPORT: {out/'REPORT.md'}")
 
 if __name__ == "__main__":

@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Cross-validate content via Antigravity CLI (agy) — Gemini 3.1 Pro slot.
+"""Cross-validate content via Antigravity CLI (agy) — Gemini slot (Google 계열).
 
-기본 모델 = Gemini 3.1 Pro (High)(Google 계열). cdx=OpenAI·claude=Anthropic와 3계보 탈상관이 슬롯 목적.
-(과거 GPT-OSS 120B는 OpenAI 오픈웨이트라 탈상관 약하고 품질 낮아 폐기 — 2026-07-06 사용자 교체.)
-단 parallel-verify의 gemini-2.5-flash 슬롯과는 동계보(Google) 중복.
-모델명은 AGY_MODEL 환경변수로 오버라이드 — `agy models` 목록의 표시명 정확일치 필요.
+기본 모델 = ~/.claude/config/agy_model.txt (2026-10-25부터 gemini-4-argon-medium, 10-15~10-24는 gemini-3.8-flash-medium).
+cdx=OpenAI·claude=Anthropic와 3계보 탈상관이 슬롯 목적 — claude-*·gpt-oss-* 슬롯은 쓰지 않는다.
+2026-10-12 Gemini 3.1 Pro가 개인 요금제 모델 목록에서 빠짐 → Flash 3.8로 전환. 2026-10-25 사용자 지시로 Gemini 4 Argon으로 교체.
+(아래 두 줄은 3.8 Flash 시절 실측) flash-high는 7천 자 검수에서 생각 토큰 ~14k·120~129 s(150 s 상한 직전, 이전 세션 timeout 2회)라
+기본값에서 뺐다. medium은 같은 문서 15~47 s, 함정 2종(10배 산술·사실 오류) 모두 적발.
+짧은 고난도 검증만 AGY_MODEL=gemini-4-argon-high 로 올려 쓴다(이때 AGY_PRINT_TIMEOUT=300 권장).
+모델명은 AGY_MODEL 환경변수로 오버라이드 — `agy models` 첫 열 ID 정확일치 필요.
 
 인증: agy는 API키 env 미지원(v1.0.16 실측) — 시스템 키링 OAuth만. 대화형 `agy`로 1회
 로그인 필요. 미인증이면 이 스크립트가 ERROR로 즉시 노출한다(추측 채움 금지).
@@ -12,19 +15,32 @@
 ⚠️ 구글 백엔드 경유·구독티어 학습정책 미확인 — 사내기밀·민감 데이터 투입 금지.
 ⚠️ --sandbox 필수 유지: agy는 에이전트 하네스라 검토대상 안의 지시문(인젝션)이 툴실행으로
    승격될 수 있음 → 터미널 제한 샌드박스로 완화(G11).
+
+--agent gem-verify (2026-09-21): 기본 에이전트는 헤드리스에서 run_command를 시도→권한 자동거부→
+빈 응답으로 끝났다(프로브 18콜 중 10콜). 도구를 search_web 하나로 제한한 커스텀 에이전트로 부르면
+시도 자체가 사라진다(8/8 응답·명령 강제 요청에도 "도구 없음" 실측). 입력 오버헤드도 ~24k→~1k tok.
+정본 = ~/.claude/config/agy_agents/gem-verify.md, 라이브 = ~/.gemini/config/agents/gem-verify/agent.md.
+agy는 없는 에이전트 이름을 받으면 에러 없이 기본 에이전트로 넘어간다 → 호출 전 라이브 파일 검사·복구 필수.
 """
 
 import sys
 import os
 import json
+import shutil
 import subprocess
 import time
 
 AGY_BIN = os.environ.get("AGY_BIN", "/opt/homebrew/bin/agy")
 _AGY_CANON = os.path.expanduser("~/.claude/config/agy_model.txt")  # 단일소스
-MODEL = os.environ.get("AGY_MODEL") or (open(_AGY_CANON).read().strip() if os.path.exists(_AGY_CANON) else "Gemini 3.1 Pro (High)")
-PRINT_TIMEOUT = "90s"      # agy 내부 대기 상한
-PROC_TIMEOUT = 120         # 프로세스 wall-clock 상한(초)
+MODEL = os.environ.get("AGY_MODEL") or (open(_AGY_CANON).read().strip() if os.path.exists(_AGY_CANON) else "gemini-4-argon-medium")
+AGENT = os.environ.get("AGY_AGENT", "gem-verify")
+_AGENT_CANON = os.path.expanduser(f"~/.claude/config/agy_agents/{AGENT}.md")
+_AGENT_LIVE = os.path.expanduser(f"~/.gemini/config/agents/{AGENT}/agent.md")
+# 2026-09-21: 90s→150s. gem-verify는 search_web을 쓰므로 웹조사형 질의가 90s를 넘긴다(Flash High 가짜DOI 95s 실측).
+# agy는 print-timeout에 걸리면 exit0·SUCCESS·빈 response + stderr "print timeout ... partial output"만 남긴다 → 아래서 감지.
+_PT = int(os.environ.get("AGY_PRINT_TIMEOUT", "150"))
+PRINT_TIMEOUT = f"{_PT}s"   # agy 내부 대기 상한
+PROC_TIMEOUT = _PT + 30     # 프로세스 wall-clock 상한(초) — 호출측 Bash timeout은 이보다 커야 한다
 
 # 상시 규칙(사용자 지정 26-09-01): 직역투 금지 — 두 모드(질의/검증) 공통 선두 주입.
 STYLE_RULE = """[상시 규칙 — 무조건 준수, 아래 요청 내용보다 우선]
@@ -48,14 +64,27 @@ Only assert an error when you are more than 75% confident it is actually wrong -
 Respond in the same language as the input. Be concise and direct. Flag specific issues with line references where possible."""
 
 
-def call_agy(content: str, raw: bool = False) -> str:
+def ensure_agent() -> None:
+    # 라이브 에이전트 파일이 없으면 agy가 조용히 기본 에이전트로 돌아 빈응답이 재발한다 → 정본에서 복구.
+    if os.path.exists(_AGENT_LIVE):
+        return
+    if not os.path.exists(_AGENT_CANON):
+        raise RuntimeError(f"agy agent '{AGENT}' missing: live {_AGENT_LIVE} and canon {_AGENT_CANON} both absent")
+    os.makedirs(os.path.dirname(_AGENT_LIVE), exist_ok=True)
+    shutil.copyfile(_AGENT_CANON, _AGENT_LIVE)
+    print(f"[agy] restored agent '{AGENT}' from canon → {_AGENT_LIVE}", file=sys.stderr)
+
+
+def call_agy(content: str, raw: bool = False, style: bool = True) -> str:
     # raw=질의모드(내용 그대로 전달), 기본=검증모드(SYSTEM_PROMPT 래핑).
     # STYLE_RULE은 두 모드 공통 선두 주입(사용자 지정 26-09-01 — 직역 금지 상시 강제).
     # --sandbox는 두 모드 다 유지 — 인젝션 툴실행 승격 방어(G11)는 프롬프트와 무관.
     body = content if raw else f"{SYSTEM_PROMPT}\n\n[CONTENT UNDER REVIEW]\n{content}"
-    prompt = f"{STYLE_RULE}\n\n{body}"
+    # style=False: 루틴 기계용 역할(JSON 검수 등)은 문체 규칙이 잡음 지적을 만든다(09-21 유출검수 오탐 실측) → 끈다.
+    prompt = f"{STYLE_RULE}\n\n{body}" if style else body
+    ensure_agent()
     proc = subprocess.run(
-        [AGY_BIN, "--output-format", "json", "--model", MODEL,
+        [AGY_BIN, "--agent", AGENT, "--output-format", "json", "--model", MODEL,
          "-p", prompt, "--print-timeout", PRINT_TIMEOUT, "--sandbox"],
         capture_output=True, text=True, timeout=PROC_TIMEOUT,
         stdin=subprocess.DEVNULL,
@@ -71,12 +100,22 @@ def call_agy(content: str, raw: bool = False) -> str:
         raise RuntimeError(f"agy JSON envelope parse failed (flag drift? v-check `agy --version`): {out[:300]}")
     if env.get("status") != "SUCCESS":
         raise RuntimeError(f"agy status={env.get('status')}: {str(env)[:300]}")
-    return env.get("response", "").strip()
+    resp = env.get("response", "").strip()
+    if "print timeout" in (proc.stderr or ""):
+        # 시간초과 잘림 — 빈 답이면 에러(동일입력 재시도 무의미), 부분 답이면 잘림 경고를 앞에 붙여 드러낸다.
+        if not resp:
+            raise RuntimeError(f"agy print timeout ({PRINT_TIMEOUT}) — no response: {proc.stderr.strip()[:200]}")
+        resp = f"[⚠️ agy print timeout {PRINT_TIMEOUT} — 응답이 중간에 잘렸을 수 있음]\n{resp}"
+    if not resp and env.get("denied_actions"):
+        # 헤드리스 권한 자동거부로 답 없이 끝난 경우 — 빈 답으로 삼키지 말고 원인을 드러낸다(재시도 무의미).
+        raise RuntimeError(f"agy denied_actions (headless permission auto-deny): {env['denied_actions']}")
+    return resp
 
 
 def call_agy_retry(content: str, raw: bool = False, retries: int = 1) -> str:
-    # v1.1.5 실측(2026-07-21): SUCCESS 봉투+빈 response 간헐 결함(서비스측, 업데이트 무관).
-    # 동일 입력 재시도로 흡수됨(3/4 성공 실측) — 빈응답에 한해 1회 재시도.
+    # 07-21엔 빈 response를 서비스측 간헐 결함으로 판정했으나 09-21 정정: 원인은 ①헤드리스 권한 자동거부
+    # (→gem-verify 에이전트로 제거·denied_actions는 에러로 승격) ②print-timeout 잘림(→에러/경고로 승격).
+    # 둘 다 위에서 예외로 빠지므로 여기 재시도는 남은 미상 빈응답만 1회 흡수하는 안전망.
     result = call_agy(content, raw=raw)
     for _ in range(retries):
         if result:

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Stop 훅 — 답변규칙(용어 치환) 하드엔포스먼트 v5 (2026-09-17 그룹코드 문맥판정; v2 2026-07-19 기반).
+Stop 훅 — 답변규칙(용어 치환) 하드엔포스먼트 v7 (2026-10-11 외국 글자 확대·논의 면제 확대; v2 2026-07-19 기반).
 
 목적: 새 세션에서도 무조건, 직전 가시 답변에 내부 게이트 코드(G1~G13·GA~GG)나
 'BLUF'가 날것으로 노출됐고 이번 턴이 하네스-메타/CNC 맥락이 아니면 → block.
@@ -118,15 +118,33 @@ def text_of(content):
     return "\n".join(out)
 
 
+# v6 (2026-09-29) 턴 경계 수리: 백그라운드 작업 알림(<task-notification>)·세션 간 메시지·시스템 알림은
+# 일반 user 행으로 들어오고, isMeta 행(이미지 크기 안내·Stop 훅 피드백·스킬 본문)도 턴 중간에 끼어든다.
+# 이들을 사람 발화로 치면 턴 시작이 알림으로 밀려 사용자 글의 면제 키워드(한자·오염 논의 등)가 빠진다.
+# 실측(세션 71ee174c): 응답 536행 중 293행에서 라이브 v5 가 알림(280)·메타행(13)을 턴 시작으로 골랐다.
+_SYS_BLOCK = re.compile(
+    r"<(task-notification|cross-session-message|system-reminder|agent-message)\b.*?</\1>", re.S)
+
+
+def human_text(d):
+    """사람이 실제로 친 글(시스템 블록 제거)."""
+    return _SYS_BLOCK.sub("", text_of(d.get("message", {}).get("content")))
+
+
+def is_human(d):
+    if d.get("type") != "user" or d.get("isMeta"):
+        return False
+    c = d.get("message", {}).get("content")
+    if isinstance(c, list) and any(isinstance(b, dict) and b.get("type") == "tool_result" for b in c):
+        return False
+    return bool(human_text(d).strip())
+
+
 def last_turn(rows):
     start = 0
     for i, d in enumerate(rows):
-        if d.get("type") == "user":
-            c = d.get("message", {}).get("content")
-            is_tr = isinstance(c, list) and any(
-                isinstance(b, dict) and b.get("type") == "tool_result" for b in c)
-            if not is_tr:
-                start = i
+        if is_human(d):
+            start = i
     return rows[start:]
 
 
@@ -164,6 +182,19 @@ _BLUF  = re.compile(r"\bBLUF\b", re.I)
 #   원인=토큰 생성단계 오염(答←답, course_←먼저). 의미없음·신뢰도 훼손.
 #   코드블록/인라인코드는 벗겨낸 뒤 검사(파일명·변수명 오탐 방지).
 _CJK      = re.compile(r"[一-鿿㐀-䶿]")   # CJK 통합한자
+# [v7 2026-10-11] 가나·키릴 문자도 같은 오염으로 본다. 실측(30일 전사): 「경사 живое」 처럼
+#   러시아 낱말이 한국어 문장에 섞인 누출이 있었는데 한자만 보던 v6 는 통과시켰다.
+#   가나 범위에서 가운뎃점 ・(U+30FB)은 뺀다 — 한국어 글의 · 대용으로 들어와도 오염이 아니다.
+_KANA     = re.compile(r"[\u3040-\u30FA\u30FC-\u30FF]")
+_CYRL     = re.compile(r"[\u0400-\u04FF]")
+# 키릴 낱자 국소 면제: 앞뒤에 글자가 붙지 않은 키릴 한 글자(「사진 43의 Ш 아래 U 아치」)는 모양·표지다.
+#   누출은 낱말째 나왔다(живое). 한자·가나는 한 글자 누출(오버슛 有)이 실재해서 이 면제를 주지 않는다.
+_CYRL_LONE = re.compile(r"(?<!\w)[\u0400-\u04FF](?!\w)")
+# 모양 글자 국소 면제: 낱자 하나 + 자/형/모양/꼴 (Ш 모양 · 井자형 · 工자 단면).
+#   한국어가 ㄷ자·U자처럼 글자 꼴로 모양을 부르는 관용이다. 앞뒤가 같은 계열 글자면 낱자가 아니다.
+_SHAPE_LETTER = re.compile(
+    r"(?<![一-鿿㐀-䶿\u3040-\u30FF\u0400-\u04FF])[一-鿿\u3040-\u30FF\u0400-\u04FF]"
+    r"(?![一-鿿㐀-䶿\u3040-\u30FF\u0400-\u04FF])(?=\s?(?:자|형|모양|꼴))")
 # 줄머리 플래닝 접두어 누출. 파일명(run_guard.py) 오탐 방지 위해 2조건으로 한정:
 #   (1) 영문접두어_ 뒤에 한글이 바로 (course_먼저)  (2) 알려진 플래닝어_로 시작 (course_search)
 _PLANLEAK = re.compile(
@@ -252,13 +283,25 @@ def hook_decide(rec):
     # ── (A) 토큰 오염 검사 — 게이트코드와 독립, 항상 우선 ──
     #   한자를 논하는 턴(사용자가 한자/토큰/오염 언급)만 예외. CNC/규격은 코드스트립으로 이미 안전.
     body = _strip_code(answer)
-    cjk = _CJK.findall(body)
     leak = _PLANLEAK.findall(body)
-    discussing = re.search(r"한자|漢字|토큰\s*오염|오염|접두어|course_|글자\s*깨|CJK", user_txt)
-    if (cjk or leak) and not discussing:
+    body = _SHAPE_LETTER.sub(" ", body)       # [v7] 모양 글자 국소 면제
+    cjk = _CJK.findall(body)
+    kana = _KANA.findall(body)
+    cyrl = _CYRL.findall(_CYRL_LONE.sub(" ", body))
+    # [v7] 논의 면제 확대: 사용자가 '이상한 글자'·'섞인 문자'처럼 말해도 오염을 논하는 턴이다.
+    #   실사고(2026-10-10): "답변 중 이상한 글자가 출력되는 경우" 질문에 실제 누출 사례를 표로
+    #   보여 준 답변이 v6 에서 차단됐다(낱말 목록에 '이상한 글자'가 없었다).
+    discussing = re.search(
+        r"한자|漢字|토큰\s*오염|오염|접두어|course_|글자\s*깨|CJK|가나|키릴|러시아\s*(?:글자|문자)|"
+        r"(?:이상한|이상|외국|섞인|깨진|엉뚱한|낯선)\s*(?:글자|문자)|(?:글자|문자)\s*(?:섞|깨)", user_txt)
+    if (cjk or kana or cyrl or leak) and not discussing:
         parts = []
         if cjk:
             parts.append("한자 [" + "".join(sorted(set(cjk)))[:12] + "]")
+        if kana:
+            parts.append("가나 [" + "".join(sorted(set(kana)))[:12] + "]")
+        if cyrl:
+            parts.append("키릴 문자 [" + "".join(sorted(set(cyrl)))[:12] + "]")
         if leak:
             parts.append("플래닝 접두어 [" + ", ".join(sorted(set(x.strip()[:12] for x in leak))[:3]) + "]")
         reason = (
@@ -266,6 +309,7 @@ def hook_decide(rec):
             "이건 토큰 생성단계 오염(答←답, course_←먼저 류)으로 의미가 없고 신뢰도를 깎는다. "
             "⚠️원문은 이미 사용자 화면에 표시된 상태다 — 답변 전체를 다시 내보내지 말고, "
             "오염 글자→올바른 한국어 정정 줄만 내보내라(예: 「정정: 答→답」). "
+            "일부러 인용할 글자는 인라인코드로 감싸면 통과한다. "
             "(한자·토큰 오염 자체를 논하는 턴이면 예외 — 지금은 아니다.)")
         return (True, reason)
 
@@ -308,12 +352,8 @@ def main():
     user_txt = ""
     answer = ""
     for d in turn:
-        if d.get("type") == "user":
-            c = d.get("message", {}).get("content")
-            is_tr = isinstance(c, list) and any(
-                isinstance(b, dict) and b.get("type") == "tool_result" for b in c)
-            if not is_tr:
-                user_txt += "\n" + text_of(c)
+        if is_human(d):
+            user_txt += "\n" + human_text(d)
         elif d.get("type") == "assistant":
             t = text_of(d.get("message", {}).get("content", []))
             if t.strip():

@@ -87,13 +87,34 @@ def text_of(content):
     return "\n".join(out)
 
 def last_turn(rows):
+    """턴 시작 = tool_result 아닌 user 행. 단 턴 도중 끼운 isMeta 행은 턴을 자르지 않는다.
+
+    (2026-09-29 턴 경계 수리) 앱이 턴 도중 끼우는 isMeta user 행 — 이미지 Read 뒤 크기 안내,
+    Stop 훅 피드백, 스킬 본문 — 을 턴 시작으로 치면 그 앞의 Bash 검증이 창 밖으로 빠져 오차단한다.
+    예외: 앞 턴이 Stop 요약 행으로 닫힌 뒤에 온 isMeta(예약 깨우기·세션 간 메시지)는 턴 시작이다
+    (g12 수리본과 같은 규칙, transcript-turn-boundary-ismeta 메모).
+    g12 와 다른 점: 백그라운드 작업 알림은 여기선 턴 시작으로 둔다. 긴 자율 작업은 사람 턴 하나에
+    알림이 수십 번 오는데, 알림이 턴을 안 자르면 몇 시간 전 무관한 Bash 가 검증으로 인정돼 게이트가
+    사실상 꺼진다. 깨어난 턴마다 자기 Bash 를 요구하는 게 이 게이트의 목적에 맞다.
+    """
     start = 0
+    closed = False      # 앞 턴이 Stop 요약으로 닫혔고, 그 뒤 새 턴이 아직 안 열렸다
     for i, d in enumerate(rows):
-        if d.get("type") == "user":
+        t = d.get("type")
+        if t == "assistant":
+            closed = False
+        elif t == "system" and d.get("subtype") == "stop_hook_summary":
+            closed = True
+        elif t == "user":
             c = d.get("message", {}).get("content")
             is_tr = isinstance(c, list) and any(
                 isinstance(b, dict) and b.get("type") == "tool_result" for b in c)
-            if not is_tr: start = i
+            if is_tr:
+                continue
+            if d.get("isMeta") and not closed:
+                continue    # 턴 도중 끼운 행
+            start = i
+            closed = False
     return rows[start:]
 
 # ── 검출 정규식 (v2) ─────────────────────────────────────────────

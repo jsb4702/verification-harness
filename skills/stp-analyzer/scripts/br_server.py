@@ -25,6 +25,37 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 _native_lock = threading.Lock()
 _native_ses = None          # native_analyze.Session — 마지막 분석 1건 상주(완료본)
 _native_uploading = False   # 업로드 중 예약플래그 (락은 짧게, 업로드는 락 밖)
+# 면 검사 작업 1건 상주 — 번호(job)로 결과 결박. 검사는 분석과 동시에 돌리지 않는다.
+_check = dict(job=0, status=dict(stage='대기', done=True, error=None, job=0), result=None)
+
+
+def _check_busy():
+    return not _check['status'].get('done')
+
+
+def _start_check(fn, cleanup=None):
+    """fn(st) → 결과 dict. 호출측이 _native_lock 안에서 busy 검사 후 부른다."""
+    _check['job'] += 1
+    job = _check['job']
+    st = dict(stage='면 검사 시작', done=False, error=None, job=job)
+    _check['status'], _check['result'] = st, None
+
+    def run():
+        try:
+            res = fn(st)
+            res['job'] = job
+            if _check['job'] == job:
+                _check['result'] = res
+            st['stage'] = f'면 검사 완료 ({res.get("elapsed", 0) / 1000:.1f}s)'
+        except Exception as e:
+            st['error'] = f'{type(e).__name__}: {e}'
+        finally:
+            st['done'] = True
+            if cleanup:
+                cleanup()
+
+    threading.Thread(target=run, daemon=True).start()
+    return job
 
 
 def _start_native_path(tmp: str, unlink: bool = True):
@@ -182,8 +213,8 @@ class BrHandler(http.server.SimpleHTTPRequestHandler):
                 self._json(dict(error='bad json'), 400)
                 return
             rp = os.path.realpath(str(preq.get('path') or ''))
-            if not (os.path.isfile(rp) and rp.lower().endswith(('.stp', '.step'))):
-                self._json(dict(error='유효한 .stp/.step 경로 아님'), 400)
+            if not (os.path.isfile(rp) and rp.lower().endswith(('.stp', '.step', '.igs', '.iges'))):
+                self._json(dict(error='유효한 .stp/.step/.igs/.iges 경로 아님'), 400)
                 return
             with _native_lock:
                 if _native_uploading or (_native_ses is not None and not _native_ses.status.get('done')):
@@ -191,6 +222,53 @@ class BrHandler(http.server.SimpleHTTPRequestHandler):
                     return
                 _start_native_path(rp, unlink=False)
             self._json(dict(ok=True, size=os.path.getsize(rp), sid=_native_ses.sid))
+            return
+        if self.path.split("?")[0] == "/native/check_upload":
+            # 브라우저 엔진으로 연 모델의 면 검사 — 파일을 받아 서버가 직접 읽는다 (분석 세션은 건드리지 않음)
+            # 검사 옵션은 본문이 파일이라 쿼리로 받는다: ?smooth=1&ripple=1
+            q = dict(kv.split("=", 1) for kv in self.path.partition("?")[2].split("&") if "=" in kv)
+            copts = dict(smooth=q.get("smooth") == "1", ripple=q.get("ripple") == "1")
+            if n <= 0:
+                self._json(dict(error='Content-Length 필요(청크 전송 미지원)'), 411)
+                return
+            if n > self.MAX_UPLOAD:
+                self._json(dict(error=f'{n}B > 상한 {self.MAX_UPLOAD}B'), 413)
+                return
+            with _native_lock:
+                if _check_busy() or _native_uploading or (_native_ses is not None and not _native_ses.status.get('done')):
+                    self._json(dict(error='busy — 분석 또는 면 검사 진행 중, 끝난 뒤 다시'), 409)
+                    return
+                _check['status'] = dict(stage='면 검사 — 파일 받는 중', done=False, error=None, job=_check['job'])
+            fd, tmp = tempfile.mkstemp(suffix='.model', prefix='stp_check_')
+            remain = n
+            try:
+                with os.fdopen(fd, 'wb') as f:
+                    while remain > 0:
+                        chunk = self.rfile.read(min(8 * 1048576, remain))
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                        remain -= len(chunk)
+            except OSError:
+                remain = -1
+            if remain != 0:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                _check['status'] = dict(stage='대기', done=True, error=f'수신 불완전 (잔여 {remain}B)', job=_check['job'])
+                self._json(dict(error=f'수신 불완전 (잔여 {remain}B)'), 400)
+                return
+            import native_check
+
+            def _rm():
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+            with _native_lock:
+                job = _start_check(lambda st: native_check.check_path(tmp, st, copts), cleanup=_rm)
+            self._json(dict(ok=True, job=job))
             return
         if n > self.MAX_JSON:
             self._json(dict(error='body 과대'), 413)
@@ -208,6 +286,22 @@ class BrHandler(http.server.SimpleHTTPRequestHandler):
         if ok_ses and want_sid is not None and want_sid != ses.sid:
             self._json(dict(error=f'세션 교체됨 (요청 sid {want_sid} ≠ 현재 {ses.sid}) — 파일 다시 로드'), 409)
             return
+        if self.path == "/native/check":
+            # 네이티브로 연 모델의 면 검사 — 세션에 남은 형상을 그대로 쓴다
+            import native_check
+            if not ok_ses or ses.shape is None or ses.meta is None:
+                self._json(dict(error="분석 세션 없음"), 409)
+                return
+            with _native_lock:
+                if _check_busy() or _native_uploading:
+                    self._json(dict(error='busy — 면 검사 진행 중'), 409)
+                    return
+                shape, defl = ses.shape, float(ses.meta.get('linDefl') or 0.1)
+                diag = float(ses.meta['geom'].get('diag') or 100.0)
+                copts = dict(smooth=bool(req.get('smooth')), ripple=bool(req.get('ripple')))
+                job = _start_check(lambda st: native_check.run_check(shape, st, defl, diag, copts))
+            self._json(dict(ok=True, job=job, sid=ses.sid))
+            return
         if self.path == "/native/measure":
             import native_analyze
             if not ok_ses:
@@ -220,6 +314,12 @@ class BrHandler(http.server.SimpleHTTPRequestHandler):
                 self._json(dict(error="분석 세션 없음"))
                 return
             self._json(native_analyze.edge_info(ses, int(req["id"])))
+        elif self.path == "/native/entinfo":      # 측정 — 점·선·면 하나의 정밀 정보
+            import native_analyze
+            if not ok_ses:
+                self._json(dict(error="분석 세션 없음"))
+                return
+            self._json(native_analyze.ent_info(ses, str(req.get("kind")), int(req["id"])))
         else:
             self._json(dict(error="unknown"), 404)
 
@@ -232,6 +332,25 @@ class BrHandler(http.server.SimpleHTTPRequestHandler):
             # session 플래그: 서버 재시작 후 클라 폴링이 유한 종료하도록 (검수 지적 수리)
             self._json(dict(**ses.status, session=True) if ses
                        else dict(stage='세션 없음', done=False, error=None, session=False))
+            return
+        if self.path == "/native/check_status":
+            self._json(dict(_check['status']))
+            return
+        if self.path.startswith("/native/check_result"):
+            _, _, q = self.path.partition("?")
+            res = _check['result']
+            if res is None:
+                self._json(dict(error="결과 없음"), 404)
+                return
+            if q.startswith("job="):
+                try:
+                    if int(q[4:]) != res.get('job'):
+                        self._json(dict(error="검사 교체됨"), 409)
+                        return
+                except ValueError:
+                    self._json(dict(error="job 형식"), 400)
+                    return
+            self._json(res)
             return
         if self.path == "/native/meta":
             ses = _native_ses

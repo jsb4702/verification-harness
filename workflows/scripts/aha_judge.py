@@ -63,7 +63,10 @@ def main():
     parsed = E.extract_json(out)
     findings = []
     if isinstance(parsed, dict):
-        findings = parsed.get("findings", [])
+        findings = parsed.get("findings")
+        if findings is None:
+            # 2026-10-01: qwen이 {"S1":{...},"S2":{...}} 처럼 후보 id 키 묶음으로 답하면 전량 조용히 버려지던 결함 수리
+            findings = [dict(v, id=v.get("id", k)) for k, v in parsed.items() if isinstance(v, dict)]
     elif isinstance(parsed, list):
         findings = parsed
     if not isinstance(findings, list):
@@ -90,7 +93,8 @@ def main():
         "findings": norm,
         "script_ok": bool(parsed is not None),
         "engine": a.engine,
-        "note": "" if parsed is not None else f"JSON parse failed; raw head: {out[:200]}",
+        "note": ("" if parsed is not None else f"JSON parse failed; raw head: {out[:200]}")
+                + (f" | WARN verdict count {len(norm)} != candidates {len(cands)}" if parsed is not None and len(norm) != len(cands) else ""),
     }, ensure_ascii=False))
 
 

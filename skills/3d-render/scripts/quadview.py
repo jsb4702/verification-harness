@@ -17,6 +17,10 @@ from OCP.BRepBndLib import BRepBndLib
 from OCP.Quantity import Quantity_Color
 from OCP.XCAFDoc import XCAFDoc_ShapeTool
 import vtk
+import importlib.util
+# reused off-screen window; loaded by file path, not sys.path (this folder's generic names would shadow project modules)
+_s = importlib.util.spec_from_file_location('vtk_offscreen', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'vtk_offscreen.py'))
+vo = importlib.util.module_from_spec(_s); _s.loader.exec_module(vo)
 
 src, outdir = sys.argv[1], sys.argv[2]
 os.makedirs(outdir, exist_ok=True)
@@ -75,7 +79,7 @@ diag = (dx*dx+dy*dy+dz*dz)**0.5
 print(f"bbox mm: {dx:.2f} x {dy:.2f} x {dz:.2f} diag={diag:.2f}")
 
 PALETTE = [(0.72,0.75,0.78),(0.55,0.65,0.80),(0.80,0.65,0.50),(0.60,0.78,0.62),(0.78,0.60,0.70),(0.85,0.80,0.55)]
-ren = vtk.vtkRenderer(); ntri_total=0
+actors = []; ntri_total=0
 # face colors possible too: build per-part polydata with per-face color override
 for idx,(sh,col) in enumerate(parts):
     BRepMesh_IncrementalMesh(sh, diag*0.0015, False, 0.35, True)
@@ -108,25 +112,31 @@ for idx,(sh,col) in enumerate(parts):
     m = vtk.vtkPolyDataMapper(); m.SetInputConnection(nrm.GetOutputPort())
     a = vtk.vtkActor(); a.SetMapper(m); a.GetProperty().SetSpecular(0.25); a.GetProperty().SetSpecularPower(25)
     # silhouette edges
-    ren.AddActor(a)
+    actors.append(a)
 print(f"tris={ntri_total} tessellate+build t={time.time()-t0:.1f}s")
 
-ren.SetBackground(1,1,1); ren.GradientBackgroundOn(); ren.SetBackground2(0.86,0.89,0.93)
-rw = vtk.vtkRenderWindow(); rw.SetOffScreenRendering(1); rw.AddRenderer(ren); rw.SetSize(1600,1200); rw.SetMultiSamples(8)
-cx,cy,cz = (xmin+xmax)/2,(ymin+ymax)/2,(zmin+zmax)/2
 views = {"iso":((1,-1,0.7),(0,0,1),False), "front":((0,-1,0),(0,0,1),True), "top":((0,0,1),(0,1,0),True), "right":((1,0,0),(0,0,1),True)}
-cam = ren.GetActiveCamera()
-for name,(dirv,up,ortho) in views.items():
-    n = (dirv[0]**2+dirv[1]**2+dirv[2]**2)**0.5
-    cam.SetParallelProjection(ortho)
-    cam.SetFocalPoint(cx,cy,cz); cam.SetPosition(cx+dirv[0]/n*diag*2.2, cy+dirv[1]/n*diag*2.2, cz+dirv[2]/n*diag*2.2); cam.SetViewUp(*up)
-    ren.ResetCamera(); ren.ResetCameraClippingRange()
-    if ortho: cam.SetParallelScale(cam.GetParallelScale()*0.85)
-    else: pass  # ResetCamera margin is enough for iso
-    rw.Render()
-    w2i = vtk.vtkWindowToImageFilter(); w2i.SetInput(rw); w2i.ReadFrontBufferOff(); w2i.Update()
-    wr = vtk.vtkPNGWriter(); wr.SetFileName(os.path.join(outdir,f"view_{name}.png")); wr.SetInputConnection(w2i.GetOutputPort()); wr.Write()
-    print(f"view {name} done")
+
+def render_views(actors, center, diag, outdir, views, size=(1600,1200)):
+    """One reused off-screen window (vtk_offscreen.py, loaded once by file path above) for every view."""
+    from PIL import Image
+    ren, rw = vo.scene(multisamples=8, background=(1,1,1))
+    for a in actors: ren.AddActor(a)
+    ren.GradientBackgroundOn(); ren.SetBackground2(0.86,0.89,0.93)
+    cx,cy,cz = center
+    cam = ren.GetActiveCamera()
+    for name,(dirv,up,ortho) in views.items():
+        n = (dirv[0]**2+dirv[1]**2+dirv[2]**2)**0.5
+        cam.SetParallelProjection(ortho)
+        cam.SetFocalPoint(cx,cy,cz); cam.SetPosition(cx+dirv[0]/n*diag*2.2, cy+dirv[1]/n*diag*2.2, cz+dirv[2]/n*diag*2.2); cam.SetViewUp(*up)
+        ren.ResetCamera(); ren.ResetCameraClippingRange()
+        if ortho: cam.SetParallelScale(cam.GetParallelScale()*0.85)
+        else: pass  # ResetCamera margin is enough for iso
+        Image.fromarray(vo.grab(rw, size, front=False)).save(os.path.join(outdir,f"view_{name}.png"))
+        print(f"view {name} done")
+    ren.GradientBackgroundOff()   # scene() does not reset it; leave the pooled renderer plain
+
+render_views(actors, ((xmin+xmax)/2,(ymin+ymax)/2,(zmin+zmax)/2), diag, outdir, views)
 
 # contact sheet
 from PIL import Image, ImageDraw

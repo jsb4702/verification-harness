@@ -134,6 +134,70 @@ def check_slots():
     return rows
 
 
+DEFAULT_FAIL_IF = [{"field": "verdict", "equals": "ERROR"}]
+
+
+def fail_fields(d, conds):
+    """기록 d가 맞은 실패 조건의 필드 이름 목록. 조건에 equals가 있으면 값이 같을 때, 없으면 값이 참일 때 맞는다."""
+    hit = []
+    for c in conds:
+        f = c.get("field")
+        v = d.get(f)
+        if (v == c["equals"]) if "equals" in c else bool(v):
+            hit.append(f)
+    return hit
+
+
+def error_ratio_note(lines, s, now=None):
+    """샘플러 기록의 실패 비율 경보(fault injection F-14, 세션 0010·0011). 경고 전용.
+
+    직전 window_days일 기록 가운데 실패가 min_errors건 이상이면서 비율이 min_ratio 이상이거나,
+    기록 끝에서부터 실패가 tail_streak건 이상 이어지면 '⚠️'로 시작하는 비고를 돌려준다(요약의 플래그로 집계).
+    실패 조건은 config 항목의 fail_if(조건 목록, 하나라도 맞으면 실패)로 준다. 없으면 verdict ERROR이다(entropy-route).
+    fail_label은 비고에 쓰는 실패 이름이다(기본 'ERROR').
+    기본값 3건·20%·연속 3건은 2026-07-21~11-02 entropy-route 섀도 기록 역시험으로 정했다(세션 0010, HANDOFF 0010 절).
+    직역 판정 기록의 값은 세션 0011 역시험으로 정했다(HANDOFF 0011 절).
+    섀도 제외 목록(shadow_exclude.json)은 쓰지 않는다. 목록을 고쳐서 경보를 끌 수 없게 하기 위함이다."""
+    now = now or NOW
+    days = s.get("window_days", 7)
+    kmin, rmin, smax = s.get("min_errors", 3), s.get("min_ratio", 0.2), s.get("tail_streak", 3)
+    conds = s.get("fail_if") or DEFAULT_FAIL_IF
+    label = s.get("fail_label", "ERROR")
+    since = (now - datetime.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S")
+    until = now.strftime("%Y-%m-%dT%H:%M:%S")
+    recs = []
+    for ln in lines:
+        try:
+            d = json.loads(ln)
+        except (json.JSONDecodeError, TypeError):
+            continue
+        if isinstance(d, dict) and str(d.get("ts", "")) < until:
+            recs.append(d)
+    win = [d for d in recs if str(d.get("ts", "")) >= since]
+    n, k = len(win), sum(1 for d in win if fail_fields(d, conds))
+    streak = 0
+    for d in reversed(recs):
+        if not fail_fields(d, conds):
+            break
+        streak += 1
+    base = f"직전 {days}일 {n}건 중 {label} {k}건" + (f"({k / n:.0%})" if n and k else "")
+    if (k >= kmin and k / n >= rmin) or streak >= smax:
+        last = next((d for d in reversed(recs) if fail_fields(d, conds)), {})
+        err = str(last.get("error", "")) or ("·".join(fail_fields(last, conds)) if "fail_if" in s else "")
+        err = " ".join(err.split())[:70].replace("|", "/")
+        mix = ""
+        if len(conds) > 1:                         # 실패 종류가 둘 이상이면 종류별 건수를 붙인다
+            cnt = {c.get("field"): 0 for c in conds}
+            for d in win:
+                for f in fail_fields(d, conds):
+                    cnt[f] += 1
+            mix = " [" + "·".join(f"{f} {c}" for f, c in cnt.items()) + "]"
+        return f"⚠️ {base}{mix}, 끝 연속 {label} {streak}건 — 샘플러 실패 의심(최근: {err})"
+    if n == 0:
+        return f"{base} — 발동한 턴이 없었거나 섀도가 멈춤"
+    return base
+
+
 def check_shadows():
     rows = []  # (name, total, delta, note)
     for s in CFG["shadows"]:
@@ -158,6 +222,8 @@ def check_shadows():
                     pass
             if n:
                 note = f"⚠️ tool_count:0 완료주장 {n}건 — 검토 필요"
+        elif s.get("flag") == "error_ratio":
+            note = error_ratio_note(lines, s)
         STATE["shadows"][s["name"]] = {"lines": total}
         rows.append((s["name"], total, delta, note))
     return rows
@@ -256,6 +322,41 @@ def check_queue():
     return overdue, due_soon, backlog
 
 
+def _vkey(v):
+    return tuple(int(x) for x in v.split("."))
+
+
+def check_versions():
+    """Claude Code 버전 기록 — 기록 전용, 경보 없음(2026-10-29 fault injection D-05 결정).
+    PATH의 claude는 자동 갱신으로 예고 없이 바뀐다. 지난 점검과 비교해 바뀐 것만 적는다.
+    상태는 주간 점검에서만 저장된다(--now는 state.json을 쓰지 않음)."""
+    import re
+    try:
+        cur = {}
+        p = os.path.realpath(os.path.expanduser("~/.local/bin/claude"))
+        m = re.search(r"(\d+\.\d+\.\d+)$", p)
+        cur["path"] = m.group(1) if m else "미확인"
+        app = os.path.expanduser("~/Library/Application Support/Claude/claude-code")
+        names = os.listdir(app) if os.path.isdir(app) else []
+        cur["app_installed"] = sorted((d for d in names if re.fullmatch(r"\d+\.\d+\.\d+", d)), key=_vkey)
+        ps = subprocess.run(["/bin/ps", "-axo", "command="], capture_output=True,
+                            text=True, timeout=10).stdout
+        running = set(re.findall(r"claude-code/(\d+\.\d+\.\d+)/", ps))
+    except Exception as e:
+        return [("WARN", "Claude Code 버전", f"확인 실패: {type(e).__name__}")]
+    prev = STATE.get("versions")
+    STATE["versions"] = cur
+    j = lambda v: ", ".join(v) if isinstance(v, list) else str(v)
+    show = (f"PATH {cur['path']} · 앱 설치 {j(cur['app_installed']) or '없음'}"
+            f" · 앱 실행 중 {j(sorted(running, key=_vkey)) or '없음'}")
+    if prev is None:
+        return [("OK", "Claude Code 버전", show + " · 기준 기록")]
+    lab = {"path": "PATH", "app_installed": "앱 설치"}
+    diff = [f"{lab[k]} {j(prev.get(k))} → {j(cur[k])}" for k in lab if prev.get(k) != cur[k]]
+    tail = " · 지난 점검 대비 변경: " + "; ".join(diff) if diff else " · 변경 없음"
+    return [("OK", "Claude Code 버전", show + tail)]
+
+
 def main():
     jobs = check_jobs()
     slots = check_slots() if WANT_SLOTS else []
@@ -264,6 +365,7 @@ def main():
     anchor = check_anchor() if WANT_ANCHOR else []
     drift = check_drift() if WANT_ANCHOR else None
     regression = check_regression() if WANT_REGRESSION else None
+    versions = check_versions()
 
     fails = [r for r in jobs if r[0] == "FAIL"]
     warns = [r for r in jobs if r[0] == "WARN"]
@@ -333,6 +435,14 @@ def main():
         L.append("")
         L.append(f"```\n{rmsg}\n```")
         L.append("")
+
+    L.append("## ⑧ Claude Code 버전 기록(기록 전용)")
+    L.append("")
+    L.append("| 상태 | 항목 | 근거 |")
+    L.append("|------|------|------|")
+    for lv, name, msg in versions:
+        L.append(f"| {ico[lv]} {lv} | {name} | {msg} |")
+    L.append("")
 
     parts = [f"잡 FAIL {len(fails)}"]
     if WANT_SLOTS:

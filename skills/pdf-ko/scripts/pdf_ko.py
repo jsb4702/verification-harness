@@ -22,7 +22,17 @@ from pathlib import Path
 
 VENV = Path.home() / ".local/share/pdf-ko/venv"
 PDF2ZH = VENV / "bin/pdf2zh_next"
-DEFAULT_CLAUDE_MODEL = "claude-sonnet-5"
+def _slot(family, default):
+    """일꾼 슬롯 정본(~/.claude/tools/model-slots/slots.json) 조회. 실패 시 기본값(fail-open)."""
+    try:
+        import json
+        with open(Path.home() / ".claude/tools/model-slots/slots.json", encoding="utf-8") as f:
+            return json.load(f)["slots"][family] or default
+    except Exception:
+        return default
+
+
+DEFAULT_CLAUDE_MODEL = _slot("sonnet", "claude-sonnet-5-5")   # 2026-10-08 슬롯 추종 전환
 GEMMA_MODEL = "gemma4:latest"
 OLLAMA_HOST = "http://localhost:11434"
 
@@ -51,7 +61,7 @@ def resolve_engine(args):
     if args.sensitive:
         return "gemma", "auto: --sensitive -> 로컬 gemma 강제"
     if args.public:
-        return "claude", "auto: --public -> claude(Sonnet 5)"
+        return "claude", f"auto: --public -> claude({args.model})"
     die("민감도 미지정. 공개자료면 --public, 민감/미지출처면 --sensitive 를 붙여라. "
         "(수출통제 게이트: 기본 거부. 애매하면 --sensitive)")
 

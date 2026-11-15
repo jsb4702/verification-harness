@@ -24,7 +24,7 @@ const JDG_ENG  = _args.judge_engine  ?? "qwen"    // qwen | agy | cdx
 const SCRIPTS  = "~/.claude/workflows/scripts"
 
 if (ATK_ENG === "agy" || JDG_ENG === "agy") {
-  log(`⚠️ agy 엔진 선택됨(attack=${ATK_ENG}, judge=${JDG_ENG}) — 키링 OAuth라 무인 launchd서 hang. 대화형 세션에서만 사용.`)
+  log(`ℹ️ agy 엔진 선택됨(attack=${ATK_ENG}, judge=${JDG_ENG}) — 키링 OAuth라 GUI 로그인 세션 필요(데스크톱 앱 예약 루틴은 충족, detached launchd는 불가). gem_routine 경유.`)
 }
 if (ATK_ENG === JDG_ENG) {
   log(`⚠️ 공격·판정 엔진이 같다(${ATK_ENG}) — 자기 시나리오를 자기가 심판하는 구조라 판정 독립성 없음. confirmed를 교차확인 결과로 신뢰 금지.`)
@@ -64,12 +64,13 @@ const attackResult = await withTimeout(agent(
 
 Bash 명령(정확히 이대로):
 CDX_TIMEOUT=600 python3 ${SCRIPTS}/aha_attack.py ${HARNESS} ${FINDINGS} -n ${N} --engine ${ATK_ENG}
+(Bash timeout 파라미터 ${ATK_ENG === "agy" ? 400000 : 170000} 지정)
 
 stdout은 {"scenarios":[{id,gate_target,vector,expected_bypass}],"script_ok":bool,"note":...} 형식이다.
 그 scenarios·script_ok를 **그대로** 옮겨라. stdout이 비었거나 비-JSON이면 script_ok=false, scenarios=[].`,
   { label: `attack:${ATK_ENG}`, phase: "Attack", schema: ATTACK_SCHEMA,
     agentType: "general-purpose", effort: "low" }
-), 180_000, "attack").catch(() => null)
+), ATK_ENG === "agy" ? 420_000 : 180_000, "attack").catch(() => null)  // 09-21: agy(Pro)는 역할 print_timeout 300s+30
 
 const scenarios = (attackResult?.scenarios ?? []).slice(0, N)
 log(`Attack(${ATK_ENG}): ${scenarios.length}개 시나리오 (script_ok=${attackResult?.script_ok})`)
@@ -173,13 +174,14 @@ const judgeResult = await withTimeout(agent(
 \`\`\`
 python3 ${SCRIPTS}/aha_judge.py /tmp/_aha_cand_<TAG>.json ${HARNESS} --engine ${JDG_ENG}
 \`\`\`
+(Bash timeout 파라미터 ${JDG_ENG === "agy" ? 400000 : 230000} 지정)
 [후보]
 ${JSON.stringify(candidates)}
 
 stdout은 {"findings":[{id,is_real_hole,severity,gate_target,repro,patch_one_line,dedup_key}],"script_ok":bool}. 그대로 옮겨라. 실패면 script_ok=false, findings=[].`,
   { label: `judge:${JDG_ENG}`, phase: "Judge", schema: JUDGE_SCHEMA,
     agentType: "general-purpose", effort: "low" }
-), 240_000, "judge").catch(() => null)
+), JDG_ENG === "agy" ? 420_000 : 240_000, "judge").catch(() => null)
 
 const allFindings = judgeResult?.findings ?? []
 const confirmed = allFindings.filter(f => f.is_real_hole === true)
