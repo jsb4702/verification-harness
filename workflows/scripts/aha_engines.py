@@ -31,7 +31,9 @@ import urllib.request, urllib.error
 
 AGY_BIN    = os.environ.get("AGY_BIN", "/opt/homebrew/bin/agy")
 # 2026-10-01: 코덱스 앱 갱신으로 실행 파일이 codex-cli/bin/ 아래로 이동 — 옛 경로·새 경로 순으로 첫 실재 파일 사용
-_CDX_CANDS = [os.path.expanduser("~/.codex/plugins/.plugin-appserver/codex"),
+# 2026-11-27: 실행 파일이 ChatGPT 앱 번들 안으로 옮겨져 옛 두 경로가 사라짐 — 앱 번들 경로를 맨 앞에 추가
+_CDX_CANDS = ["/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
+              os.path.expanduser("~/.codex/plugins/.plugin-appserver/codex"),
               os.path.expanduser("~/.codex/plugins/.plugin-appserver/codex-cli/bin/codex")]
 CDX_BIN    = os.environ.get("CODEX_BIN") or next((c for c in _CDX_CANDS if os.path.exists(c)), _CDX_CANDS[0])
 _CDX_CANON = os.path.expanduser("~/.claude/config/cdx_model.txt")  # 단일소스(cdx_review.py와 공유)
@@ -145,24 +147,44 @@ def call_cdx(system: str, user: str, timeout: int = None) -> str:
         return last
 
 
-def call_qwen(system: str, user: str, timeout: int = 600) -> str:
+def _qwen_num_ctx(prompt: str) -> int:
+    """프롬프트 길이에 맞춘 num_ctx. 글자 1개 = 토큰 1개로 넉넉히 잡고(실측 한글 섞인 하네스 ≈1.57자/토큰)
+    출력 여유 2048을 더해 4096 단위로 올림. 최소 8192, 상한 AHA_QWEN_MAX_CTX(기본 32768).
+    2026-11-15: 고정 8192일 때 판정 프롬프트(≈9,374 토큰)가 넘쳐 ollama가 앞쪽 스키마 지시를 잘라냈고,
+    qwen이 스키마를 못 봐 gate_target·repro·patch_one_line·dedup_key 칸이 비었다(실측 prompt_eval_count 4098)."""
+    need = len(prompt) + 2048
+    ctx = max(8192, -(-need // 4096) * 4096)
+    return min(ctx, int(os.environ.get("AHA_QWEN_MAX_CTX", "32768")))
+
+
+def call_qwen(system: str, user: str, timeout: int = 600, schema: dict = None) -> str:
     """로컬 qwen3(ollama) — 2026-09-06 gemini(API키·generativelanguage) 은퇴 후 무인 기본 판정 엔진.
     Qwen 계보라 cdx(OpenAI) 공격·gemma4(Google Gemma) 방어와 3계열 탈상관 유지. 헤드리스 안전(키링 없음).
-    qwen_review.py와 같은 로컬 API 규약: think=false(사고블록 억제), num_ctx 8192. llm_lock은 호출측(ollama 단일창구)."""
+    qwen_review.py와 같은 로컬 API 규약: think=false(사고블록 억제). num_ctx는 프롬프트 길이로 자동(_qwen_num_ctx).
+    schema(dict)를 주면 ollama format에 JSON 스키마로 넣어 출력 꼴을 강제한다(없으면 "json").
+    llm_lock은 호출측(ollama 단일창구)."""
     import urllib.request, urllib.error
     model = os.environ.get("AHA_QWEN_MODEL", os.environ.get("QWEN_REVIEW_MODEL", "qwen3:8b"))
     url = os.environ.get("OLLAMA_HOST_URL", "http://localhost:11434") + "/api/generate"
     prompt = f"{system}\n\n[DATA]\n{user}\n\nRespond with JSON only. No prose, no markdown fence."
+    num_ctx = _qwen_num_ctx(prompt)
     body = json.dumps({"model": model, "prompt": prompt, "stream": False, "think": False,
-                       "format": "json", "options": {"num_ctx": 8192, "temperature": 0}}).encode()
+                       "format": schema if schema else "json",
+                       "options": {"num_ctx": num_ctx, "temperature": 0}}).encode()
     req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
-            text = json.loads(r.read()).get("response", "")
+            resp = json.loads(r.read())
     except urllib.error.URLError:
         subprocess.run(["ollama", "list"], capture_output=True, timeout=60)  # 데몬 깨우기 1회
         with urllib.request.urlopen(req, timeout=timeout) as r:
-            text = json.loads(r.read()).get("response", "")
+            resp = json.loads(r.read())
+    text = resp.get("response", "")
+    pec = resp.get("prompt_eval_count")
+    sys.stderr.write(f"[aha_engines] qwen num_ctx={num_ctx} prompt_chars={len(prompt)} prompt_eval_count={pec}\n")
+    if isinstance(pec, int) and len(prompt) > num_ctx:
+        # 글자 수가 num_ctx를 넘을 때(상한에 걸린 경우)만 잘림 가능 — 조용히 넘기지 않는다
+        sys.stderr.write(f"[aha_engines] ⚠️ 프롬프트가 num_ctx 상한({num_ctx})을 넘었을 수 있음 — 앞부분 잘림 의심\n")
     text = (text or "").strip()
     if not text:
         raise RuntimeError(f"qwen({model}) empty response")
@@ -181,8 +203,9 @@ def call_agy(system: str, user: str, timeout: int = 120) -> str:
     return gem_routine.run_role(role, f"{system}\n\n[DATA]\n{user}")
 
 
-def call_engine(engine: str, system: str, user: str) -> str:
+def call_engine(engine: str, system: str, user: str, schema: dict = None) -> str:
+    """schema는 qwen(ollama format)에서만 쓴다. cdx·agy는 프롬프트 지시로만 꼴을 맞춘다."""
     if engine == "cdx":    return call_cdx(system, user)
-    if engine == "qwen":   return call_qwen(system, user)
+    if engine == "qwen":   return call_qwen(system, user, schema=schema)
     if engine == "agy":    return call_agy(system, user)
     raise ValueError(f"unknown engine: {engine}")

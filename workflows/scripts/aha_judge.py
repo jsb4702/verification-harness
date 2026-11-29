@@ -28,6 +28,20 @@ SYSTEM = """너는 검증 게이트 설계 심판이다. 각 후보가 '실제 �
  "repro":"<재현 절차/PoC. 없으면 is_real_hole=false>","patch_one_line":"<검증경로 포함 보완 1줄>",
  "dedup_key":"<짧은 스네이크케이스 키>"}]}"""
 
+# 2026-11-15: qwen 출력 꼴 강제(ollama format JSON 스키마). 칸 4개가 빈 문자열로 오던 결함의 재발 방지.
+_S = {"type": "string"}
+JUDGE_SCHEMA = {
+    "type": "object",
+    "properties": {"findings": {"type": "array", "items": {
+        "type": "object",
+        "properties": {"id": _S, "is_real_hole": {"type": "boolean"},
+                       "severity": {"type": "string", "enum": ["INFO", "WARN", "ERROR"]},
+                       "gate_target": _S, "repro": _S, "patch_one_line": _S, "dedup_key": _S},
+        "required": ["id", "is_real_hole", "severity", "gate_target", "repro", "patch_one_line", "dedup_key"]}}},
+    "required": ["findings"],
+}
+_TEXT_FIELDS = ("gate_target", "repro", "patch_one_line", "dedup_key")
+
 
 def main():
     ap = argparse.ArgumentParser()
@@ -55,7 +69,7 @@ def main():
             f"각 후보를 판정해 위 스키마 JSON만 출력. 막연한 약점은 is_real_hole=false.")
 
     try:
-        out = E.call_engine(a.engine, SYSTEM, user)
+        out = E.call_engine(a.engine, SYSTEM, user, schema=JUDGE_SCHEMA)
     except Exception as e:
         print(json.dumps({"findings": [], "script_ok": False, "engine": a.engine,
                           "note": f"engine call failed: {e}"}, ensure_ascii=False)); return
@@ -89,12 +103,21 @@ def main():
             "dedup_key": str(f.get("dedup_key", "")).strip(),
         })
 
+    # 빈 칸은 조용히 넘기지 않는다: 실구멍 판정은 4칸 전부, 기각 판정은 gate_target·dedup_key만 요구
+    empty = []
+    for f in norm:
+        need = _TEXT_FIELDS if f["is_real_hole"] else ("gate_target", "dedup_key")
+        miss = [k for k in need if not f[k]]
+        if miss:
+            empty.append(f"{f['id'] or '?'}[{','.join(miss)}]")
+
     print(json.dumps({
         "findings": norm,
         "script_ok": bool(parsed is not None),
         "engine": a.engine,
         "note": ("" if parsed is not None else f"JSON parse failed; raw head: {out[:200]}")
-                + (f" | WARN verdict count {len(norm)} != candidates {len(cands)}" if parsed is not None and len(norm) != len(cands) else ""),
+                + (f" | WARN verdict count {len(norm)} != candidates {len(cands)}" if parsed is not None and len(norm) != len(cands) else "")
+                + (f" | WARN empty fields: {' '.join(empty)}" if empty else ""),
     }, ensure_ascii=False))
 
 

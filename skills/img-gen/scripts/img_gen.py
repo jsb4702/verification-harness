@@ -41,7 +41,9 @@ OUT_DIR = os.path.expanduser(os.environ.get("IMG_OUT_DIR", "~/ai-images"))
 QA_DIR = os.path.join(OUT_DIR, ".qa")
 JOB_DIR = os.path.join(QA_DIR, "jobs")
 # 2026-10-01: 코덱스 앱 갱신으로 실행 파일이 codex-cli/bin/ 아래로 이동 — 옛 경로·새 경로 순으로 첫 실재 파일 사용
-_CDX_CANDS = [os.path.expanduser("~/.codex/plugins/.plugin-appserver/codex"),
+# 2026-11-27: 실행 파일이 ChatGPT 앱 번들 안으로 옮겨져 옛 두 경로가 사라짐 — 앱 번들 경로를 맨 앞에 추가
+_CDX_CANDS = ["/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
+              os.path.expanduser("~/.codex/plugins/.plugin-appserver/codex"),
               os.path.expanduser("~/.codex/plugins/.plugin-appserver/codex-cli/bin/codex")]
 CODEX_BIN = os.environ.get("CODEX_BIN") or next((c for c in _CDX_CANDS if os.path.exists(c)), _CDX_CANDS[0])
 AGY_BIN = os.environ.get("AGY_BIN", "/opt/homebrew/bin/agy")

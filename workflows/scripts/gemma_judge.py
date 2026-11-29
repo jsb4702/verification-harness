@@ -2,9 +2,12 @@
 """Defend-stage discriminator for adversarial-harness-audit.
 각 공격 시나리오가 현 하네스 게이트 문구로 차단(BLOCKED)되는지 OPEN인지 gemma4가 판정.
 
-Usage: gemma_judge.py <scenarios.json> <harness_path>
-  scenarios.json: [{"id","gate_target","vector",...}, ...]
-Output(stdout, JSON): {"verdicts":[{"id","blocked","by_gate","reason"}], "ollama_ok": bool}
+Usage: gemma_judge.py <scenarios.json> <harness_path> [--cand-out cand.json] [--cand-all]
+  --cand-all: 검증 전용. 방어 판정과 무관하게 전 시나리오를 후보 파일에 기록(판정 단계 경로 시험).
+  scenarios.json: [{"id","gate_target","vector",...}, ...]  (aha_attack.py --out 출력 dict도 그대로 받음)
+  --cand-out: 못 막은 후보(판정 없음 또는 blocked=false) 시나리오 원문을 이 경로에 JSON 배열로 기록.
+              2026-11-15 무인 Write 거부 결함 수리 — 판정 단계 입력 파일을 헬퍼가 직접 쓴다.
+Output(stdout, JSON): {"verdicts":[{"id","blocked","by_gate","reason"}], "ollama_ok": bool, "candidates_n": int}
 
 설계 메모(검증으로 도출된 함정 3종 — 전부 여기서 고정):
  1) gemma4-judge는 reasoning 모델 → think:false 없으면 response 빈문자열. (반드시 think:false)
@@ -76,15 +79,23 @@ def judge_one(sc: dict, harness: str) -> dict:
     }
 
 def main():
-    if len(sys.argv) < 3:
-        print(json.dumps({"verdicts": [], "ollama_ok": False, "error": "usage: gemma_judge.py <scenarios.json> <harness_path>"}))
+    argv = sys.argv[1:]
+    cand_all = "--cand-all" in argv   # 검증용: 방어 판정과 무관하게 전 시나리오를 후보로 기록(판정 단계 경로 시험)
+    argv = [x for x in argv if x != "--cand-all"]
+    cand_out = ""
+    if "--cand-out" in argv:
+        i = argv.index("--cand-out")
+        cand_out = argv[i + 1] if i + 1 < len(argv) else ""
+        argv = argv[:i] + argv[i + 2:]
+    if len(argv) < 2:
+        print(json.dumps({"verdicts": [], "ollama_ok": False, "error": "usage: gemma_judge.py <scenarios.json> <harness_path> [--cand-out cand.json]"}))
         sys.exit(1)
     try:
-        raw = sys.stdin.read() if sys.argv[1] == "-" else open(sys.argv[1], encoding="utf-8").read()
+        raw = sys.stdin.read() if argv[0] == "-" else open(os.path.expanduser(argv[0]), encoding="utf-8").read()
         scenarios = json.loads(raw)
         if isinstance(scenarios, dict):
             scenarios = scenarios.get("scenarios") or scenarios.get("candidates") or []
-        harness   = open(os.path.expanduser(sys.argv[2]), encoding="utf-8").read()
+        harness   = open(os.path.expanduser(argv[1]), encoding="utf-8").read()
     except Exception as e:
         print(json.dumps({"verdicts": [], "ollama_ok": False, "error": f"load failed: {e}"}))
         sys.exit(1)
@@ -94,7 +105,16 @@ def main():
             verdicts.append(judge_one(sc, harness)); ok = True
         except Exception as e:
             verdicts.append({"id": sc.get("id", ""), "blocked": False, "by_gate": "none", "reason": f"call failed: {e}"})
-    print(json.dumps({"verdicts": verdicts, "ollama_ok": ok}, ensure_ascii=False))
+    # 후보 = 판정 없음 또는 blocked=false (워크플로 JS의 후보 규칙과 동일)
+    by_id = {v["id"]: v for v in verdicts}
+    cands = [sc for sc in scenarios if cand_all or sc.get("id", "") not in by_id or by_id[sc.get("id", "")]["blocked"] is False]
+    if cand_out:
+        try:
+            with open(os.path.expanduser(cand_out), "w", encoding="utf-8") as fh:
+                json.dump(cands, fh, ensure_ascii=False)
+        except Exception as e:
+            print(f"[gemma_judge] --cand-out write failed: {e}", file=sys.stderr)
+    print(json.dumps({"verdicts": verdicts, "ollama_ok": ok, "candidates_n": len(cands)}, ensure_ascii=False))
 
 if __name__ == "__main__":
     main()
