@@ -1,6 +1,22 @@
 #!/usr/bin/env python3
 """
-PreToolUse 차단훅 — egress-guard v11 (2026-09-08) — v10 + matweb MatGUID 오탐 제외.
+PreToolUse 차단훅 — egress-guard v12 (2026-12-01) — v11 + git 커밋 해시 오탐 제외.
+
+v12: 플러그인 저장소를 마켓 목록에 고정된 커밋으로 받는 `git fetch --depth 1 origin <커밋 해시>`
+가 같은 명령의 github URL 과 함께 D1 로 막혔다(2026-12-01 실측, 세션 0000 플러그인 4종 점검).
+40자 커밋 해시가 범용 16진 규칙(32자 이상)에 시크릿 리터럴로 잡힌 것이다. 네트워크가 없는
+`git checkout <해시>` 도 A1 확인으로 떨어졌다.
+경계: "정확히 40자(git SHA-1 객체 이름 전체 길이) 16진" 이면서 다음 둘 중 하나일 때만 범용
+16진 규칙에서 뺀다 — (a) 따옴표를 가린 셸 단순 명령의 명령어가 git 이고, 리비전을 받는 하위
+명령(허용 목록) 뒤의 인자 토큰에서 리비전 자리(맨 앞·+·^·범위 ..·리비전 옵션 값 =)에 놓인 경우,
+(b) 키 이름이 sha·commit·ref·rev·oid 계열인 값 자리(`"sha": "<해시>"`, `?sha=<해시>`, `sha=<해시>`).
+32·64자 등 다른 길이는 git 문맥이어도 그대로 시크릿이다(접두어 없는 32/64자 16진 API 키 보존).
+git 이 아닌 명령·따옴표 안·heredoc 본문·전역 옵션(-c 값)·서버로 글을 보내는 옵션(-o 등)
+뒤·push·config·remote·credential 하위 명령은 예외를 타지 않는다. 다른 시크릿 규칙(AWS·GitHub·
+JWT·Bearer·token= …)은 손대지 않는다.
+남는 구멍: 40자 16진 비밀을 리비전 자리(git fetch 의 want 줄)나 sha 키 값에 실어 보내는 반출.
+40자 16진은 v10 경로 세그먼트 예외로 이미 임의 호스트 경로에 실어 보낼 수 있으므로, 이번
+판으로 새로 열리는 반출 등급은 없다. 회귀: a0/egress_githash_probe.py + parity V12_CASES.
 
 v11: 재질 물성 사이트 MatWeb 의 데이터시트 URL 이 쿼리스트링에 32자 16진 식별자를 싣는다
 (www.matweb.com/search/DataSheet.aspx?MatGUID=<hex32>). v10 이 경로부 다이제스트만 예외로
@@ -178,6 +194,224 @@ def _is_matweb_guid(m, surface: str, url_spans) -> bool:
         if e == ue or surface[e] in "&#":
             return True
     return False
+
+
+# --- v12: git 커밋 해시 한정 예외 ---------------------------------------------
+# 대상은 범용 16진 규칙 하나, 길이는 정확히 40자 하나. 32·64자 16진(접두어 없는 API 키 흔한 꼴)은
+# git 문맥이어도 예외를 타지 않는다. 문맥 판정이 실패하면(예외 발생) 예외 없이 옛 판정으로 간다.
+_GIT_SHA1_LEN = 40
+
+# 리비전을 인자로 받고, 그 인자를 원격으로 글로 보내지 않는 하위 명령(fetch·clone·pull 의
+# want 줄은 남는 구멍으로 명시). push(-o 푸시 옵션)·ls-remote(ref-prefix)·archive --remote·
+# config·remote·credential·notes 는 뺐다.
+_GIT_REV_SUBCMDS = frozenset((
+    "fetch", "pull", "clone", "checkout", "switch", "restore", "reset",
+    "rev-parse", "rev-list", "show", "show-branch", "log", "whatchanged", "shortlog",
+    "diff", "diff-tree", "range-diff", "cat-file", "ls-tree", "read-tree", "commit-tree",
+    "merge-base", "merge", "rebase", "cherry-pick", "cherry", "revert", "branch", "tag",
+    "describe", "name-rev", "verify-commit", "bisect", "blame", "format-patch",
+    "worktree", "update-ref", "reflog", "grep", "for-each-ref",
+))
+# git 전역 옵션 중 다음 토큰을 값으로 먹는 것. 이 값 자리는 리비전 자리가 아니다.
+_GIT_GLOBAL_VALUE_OPTS = frozenset((
+    "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--exec-path"))
+# 다음 토큰을 원격 서버로 글 그대로 보내는 옵션. 이 뒤의 16진은 예외를 타지 않는다.
+_GIT_TEXT_OUT_OPTS = frozenset((
+    "-o", "--server-option", "--push-option", "--upload-pack", "-u",
+    "--receive-pack", "--exec", "--shallow-exclude"))
+# git 앞에 올 수 있는 감싸기 명령·셸 키워드.
+_CMD_WRAPPERS = frozenset((
+    "env", "command", "nohup", "time", "exec", "{", "!",
+    "if", "then", "do", "else", "elif", "while", "until"))
+_ENV_ASSIGN = re.compile(r"^[A-Za-z_]\w*=")
+# 리비전 자리 모양: 해시 앞(옵션값=·+·^·범위 왼쪽..)과 해시 뒤(^·~·^{…}·@{…}·범위 ..·:경로).
+_REV_PRE = re.compile(
+    r"(?:--(?:revision|source|onto|contains|no-contains|merged|no-merged|points-at)=)?"
+    r"[+^]?(?:[\w./@{}~^-]*\.\.\.?)?")
+_REV_POST = re.compile(
+    r"(?:[~^]\d*|\^\{\w*\}|@\{[^}\s]*\})*(?:\.\.\.?[\w./@{}~^-]*|:\S*)?")
+# sha 계열 키의 값 자리. 앞 글자를 제한해 secret_ref= · X-Ref: 같은 꼴은 빼 둔다.
+_SHA_KEY_BEFORE = re.compile(
+    r"(?:^|[\s\"'?&{,(;.]|--)"
+    r"(?:(?:head|base|parent|merge_commit|commit|github|git|target|source|before|after)_)?"
+    r"(?:sha1?|commit(?:_?id|_?sha)?|oid|ref|rev(?:ision)?)"
+    r"[\"']?\s*[:=]{1,2}\s*[\"']?$", re.I)
+_SHA_KEY_AFTER = "\"' \t\n,&}#;)]"
+
+
+def _shell_commands(surface: str):
+    """셸 표면을 단순 명령 단위 토큰 목록으로 나눈다. 토큰 = (시작, 끝, 따옴표 뗀 글).
+    따옴표 안의 ; & | 는 나누지 않는다. heredoc 본문은 명령이 아니라 자료라 통째로 건너뛴다.
+    완전한 셸 파서가 아니다 — 모르는 꼴은 명령어 판정에서 떨어져 예외를 안 타는 쪽으로 간다."""
+    cmds, cur = [], []
+    tok_s, buf, quote = None, [], None
+    pending_heredoc = []
+    i, n = 0, len(surface)
+
+    def flush(end):
+        nonlocal tok_s, buf
+        if tok_s is not None:
+            cur.append((tok_s, end, "".join(buf)))
+        tok_s, buf = None, []
+
+    def end_cmd():
+        nonlocal cur
+        if cur:
+            cmds.append(cur)
+        cur = []
+
+    while i < n:
+        c = surface[i]
+        if quote == "'":
+            if c == "'":
+                quote = None
+            else:
+                buf.append(c)
+            i += 1
+            continue
+        if quote == '"':
+            if c == "\\" and i + 1 < n:
+                buf.append(surface[i + 1])
+                i += 2
+                continue
+            if c == '"':
+                quote = None
+            else:
+                buf.append(c)
+            i += 1
+            continue
+        if c in "'\"":
+            if tok_s is None:
+                tok_s = i
+            quote = c
+            i += 1
+            continue
+        if c == "\\" and i + 1 < n:
+            if surface[i + 1] == "\n":            # 줄 잇기
+                flush(i)
+                i += 2
+                continue
+            if tok_s is None:
+                tok_s = i
+            buf.append(surface[i + 1])
+            i += 2
+            continue
+        if c in " \t":
+            flush(i)
+            i += 1
+            continue
+        if c == "<" and surface.startswith("<<", i) and not surface.startswith("<<<", i):
+            flush(i)
+            j = i + 2
+            if j < n and surface[j] == "-":
+                j += 1
+            while j < n and surface[j] in " \t":
+                j += 1
+            m = re.match(r"(['\"]?)([^\s'\"<>;&|()]+)\1", surface[j:])
+            if m:
+                pending_heredoc.append(m.group(2))
+                j += m.end()
+            i = j
+            continue
+        if c in "<>":
+            flush(i)
+            j = i + 1
+            while j < n and surface[j] in "<>&|":
+                j += 1
+            while j < n and (surface[j].isdigit() or surface[j] == "-") and surface[j - 1] == "&":
+                j += 1
+            i = j
+            continue
+        if c in ";&|()`\n" or (c == "$" and surface.startswith("$(", i)):
+            flush(i)
+            end_cmd()
+            if c == "\n" and pending_heredoc:
+                k = i + 1
+                for delim in pending_heredoc:   # 본문 줄을 구분자 줄까지 건너뛴다
+                    while k < n:
+                        nl = surface.find("\n", k)
+                        line_end = n if nl < 0 else nl
+                        line = surface[k:line_end]
+                        k = line_end + 1
+                        if line.strip() == delim:
+                            break
+                pending_heredoc = []
+                i = k
+                continue
+            i += 2 if c == "$" else 1
+            continue
+        if tok_s is None:
+            tok_s = i
+        buf.append(c)
+        i += 1
+    flush(n)
+    end_cmd()
+    return cmds
+
+
+def _git_rev_arg_tokens(surface: str):
+    """git 리비전 하위 명령의 인자 토큰 (시작, 끝, 글) 목록. 실패하면 빈 목록(=예외 없음)."""
+    out = []
+    try:
+        for toks in _shell_commands(surface):
+            k = 0
+            while k < len(toks):                        # 감싸기 명령·환경변수 대입 건너뛰기
+                t = toks[k][2]
+                if _ENV_ASSIGN.match(t) or t in _CMD_WRAPPERS:
+                    k += 1
+                elif t == "timeout":
+                    k += 1
+                    while k < len(toks) and toks[k][2].startswith("-"):
+                        k += 2 if toks[k][2] in ("-k", "-s", "--kill-after", "--signal") else 1
+                    k += 1                              # 시간 값
+                elif t == "nice":
+                    k += 1
+                    if k < len(toks) and toks[k][2] == "-n":
+                        k += 2
+                    elif k < len(toks) and toks[k][2].startswith("-"):
+                        k += 1
+                else:
+                    break
+            if k >= len(toks):
+                continue
+            word = toks[k][2]
+            if word != "git" and not word.endswith("/git"):
+                continue
+            k += 1
+            while k < len(toks) and toks[k][2].startswith("-"):   # 전역 옵션
+                k += 2 if toks[k][2] in _GIT_GLOBAL_VALUE_OPTS else 1
+            if k >= len(toks) or toks[k][2] not in _GIT_REV_SUBCMDS:
+                continue
+            args = toks[k + 1:]
+            for a, tok in enumerate(args):
+                if a > 0 and args[a - 1][2] in _GIT_TEXT_OUT_OPTS:
+                    continue
+                out.append(tok)
+    except Exception:
+        return []
+    return out
+
+
+def _is_git_commit_hash(m, surface: str, git_tokens) -> bool:
+    """40자 16진 매치가 git 리비전 인자 자리이거나 sha 계열 키의 값 전체인가."""
+    s, e = m.span()
+    if (e - s) != _GIT_SHA1_LEN:
+        return False
+    hexs = m.group(0)
+    # (b) sha 계열 키 값 — pos/endpos 로 찾아야 ^ 가 잘린 창의 첫 글자에 붙지 않는다
+    if _SHA_KEY_BEFORE.search(surface, max(0, s - 64), s) \
+            and (e == len(surface) or surface[e] in _SHA_KEY_AFTER):
+        return True
+    # (a) git 리비전 인자 — 토큰 원문 구간 안에 있고, 따옴표 뗀 글에서 리비전 자리에 놓였는가
+    for ts, te, text in git_tokens:
+        if not (ts <= s and e <= te):
+            continue
+        h = text.find(hexs)
+        while h >= 0:
+            if _REV_PRE.fullmatch(text[:h]) and _REV_POST.fullmatch(text[h + len(hexs):]):
+                return True
+            h = text.find(hexs, h + 1)
+    return False
 # ---------------------------------------------------------------------------
 
 _URL = re.compile(r"https?://([^/\s:'\"]+)(?::(\d+))?", re.I)
@@ -311,9 +545,11 @@ def _touches_anchor(surface: str) -> bool:
 def _has_secret(surface: str) -> bool:
     """셸 env 참조($VAR)만 있는 매치는 리터럴 시크릿이 아니다(v1과 동일 규칙).
     [v10] 범용 16진 매치가 URL 경로 세그먼트 전체를 이루는 다이제스트면 콘텐츠 해시로 본다.
-    [v11] 범용 16진 매치가 matweb.com 계열 URL 의 MatGUID 파라미터 값이면 공개 식별자로 본다."""
+    [v11] 범용 16진 매치가 matweb.com 계열 URL 의 MatGUID 파라미터 값이면 공개 식별자로 본다.
+    [v12] 범용 16진 매치가 40자이고 git 리비전 인자 자리·sha 계열 키 값이면 커밋 해시로 본다."""
     path_spans = _url_path_spans(surface)
     url_spans = _url_spans_host(surface)
+    git_tokens = None                    # 40자 16진이 나왔을 때만 셸을 나눈다
     for pat in _SECRET_RULES:
         for m in pat.finditer(surface):
             if "$" in m.group(0):
@@ -322,6 +558,11 @@ def _has_secret(surface: str) -> bool:
                 continue
             if pat is _HEX_RULE and url_spans and _is_matweb_guid(m, surface, url_spans):
                 continue
+            if pat is _HEX_RULE and len(m.group(0)) == _GIT_SHA1_LEN:
+                if git_tokens is None:
+                    git_tokens = _git_rev_arg_tokens(surface)
+                if _is_git_commit_hash(m, surface, git_tokens):
+                    continue
             return True
     return False
 

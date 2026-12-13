@@ -18,8 +18,35 @@ except Exception:
     def has_any_hedge(_):  # noqa
         return False
 
+try:
+    import path_cite_lint as pcl   # 빨강 등급 확인 방법·인용 조회 (2026-12-12)
+except Exception:
+    pcl = None
+
 LOG   = os.path.expanduser("~/answer-lint-shadow/findings.jsonl")
 DEDUP = os.path.expanduser("~/answer-lint-shadow/.seen")
+
+PC_LOG   = os.path.expanduser("~/answer-lint-shadow/path_cite.jsonl")
+PC_DEDUP = os.path.expanduser("~/answer-lint-shadow/.seen_path_cite")
+
+def path_cite_shadow(answer, rows, session, model):
+    """빨강 등급이나 인용 번호가 있는 답만 검사해 따로 적는다. n=0 도 적어 분모로 쓴다.
+    기존 findings.jsonl 의 오탐 기준선을 흔들지 않으려고 로그와 중복 목록을 나눴다."""
+    if pcl is None: return
+    red, cites = pcl.has_red(answer), pcl.citations(answer)
+    if not red and not cites: return
+    sig = hashlib.sha1(answer.encode()).hexdigest()[:16]
+    seen = set(open(PC_DEDUP).read().split()) if os.path.exists(PC_DEDUP) else set()
+    if sig in seen: return
+    findings = (pcl.path_lint(answer) if red else []) + pcl.cite_lint(answer, rows)
+    rec = dict(ts=int(time.time()), sig=sig, session=session, model=model,
+               red=red, cites=len(cites), n=len(findings),
+               gates=sorted({f["gate"] for f in findings}), findings=findings,
+               preview=answer[:160].replace("\n", " "))
+    with open(PC_LOG, "a") as fh:
+        fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    with open(PC_DEDUP, "a") as fh:
+        fh.write(sig + "\n")
 
 def read_jsonl(path):
     rows = []
@@ -86,6 +113,10 @@ def main():
         if d.get("type") == "assistant":
             m = d.get("message", {}).get("model")
             if m: model = m
+    try:
+        path_cite_shadow(answer, rows, p.get("session_id", ""), model)
+    except Exception:
+        pass  # 기록 전용 — 실패해도 기존 검사와 본동작에 영향 없음
     if not has_any_claim(answer) and not has_any_hedge(answer):
         return   # 주장·회피문구 신호 0 → 린터 비대상 턴, 스킵(노이즈 방지)
 

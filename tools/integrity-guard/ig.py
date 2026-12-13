@@ -76,6 +76,9 @@ FILES = [
     f"{HOME}/.claude/tools/skillscan/dyntrace.py",
     # 억제목록도 감시: fingerprint를 쑤셔넣어 전건 억제하는 경로 차단(정당한 갱신은 재기준선으로 승인)
     f"{HOME}/.claude/tools/skillscan/baseline.json",
+    # 2026-12-13 사용자 승인: 모든 Bash 앞에서 도는 rtk 바이너리가 감시 밖이었다(확장자 필터에 안 걸림).
+    # 심링크를 따라가 해시하므로 바이너리 교체와 링크 바꿔치기를 같이 잡는다.
+    "/opt/homebrew/bin/rtk",
 ]
 DIRS = [
     f"{HOME}/.claude/hooks",
@@ -84,10 +87,16 @@ DIRS = [
 # 2026-07-18: 손으로 파일을 하나씩 넣다 보니 같은 디렉토리의 형제 스크립트를 계속 빠뜨렸다
 # (skillscan 엔진 4종은 넣었는데 skillscan_shadow.py·heartbeat.py·weekly.sh는 누락).
 # → 디렉토리 단위로 쓸되, 로그/상태/캐시 노이즈를 피하려 *코드 확장자만* 해시한다.
+# 2026-12-12 사용자 승인: hooks/answer_lint_shadow.py 가 이 폴더를 sys.path 맨 앞에 넣고 모듈을 불러 쓴다.
+# 훅 파일은 그대로 두고 여기만 바꿔도 훅 동작이 바뀌는데 감시 밖이었다. 같은 이름의 새 파일이
+# 표준 모듈보다 먼저 불릴 수 있어 새 파일도 경보로 올린다(ALERT_ADD_PREFIXES).
+HOOK_LIB_DIRS = [
+    f"{HOME}/answer-lint-shadow",
+]
 CODE_DIRS = [
     f"{HOME}/.claude/tools",
     f"{HOME}/.claude/scripts",
-]
+] + HOOK_LIB_DIRS
 CODE_EXT = (".py", ".sh", ".bash", ".zsh", ".js", ".mjs", ".ts", ".rb", ".pl")
 
 # 2026-08-31: 스킬 트리가 감시 사각이었다 — 승급 후 조용히 바뀌어도 무탐(rtk-rewrite.sh는
@@ -98,6 +107,17 @@ SKILL_DIRS = [
     f"{HOME}/.claude/skills",
 ]
 SKILL_EXT = CODE_EXT + (".md",)
+
+# 2026-12-12 사용자 승인: 스킬 결함 접수 때마다 재현 시험 자료가 쌓이는 폴더라 감시에서 뺀다.
+# 경보 660건 중 대부분이 이 폴더라 다른 변경이 묻혔다. 이 경로 하나만 빼고,
+# skill-report 의 SKILL.md·scripts/ 와 다른 스킬의 tests/ 는 그대로 감시한다.
+EXCLUDE_DIRS = (
+    f"{HOME}/.claude/skills/skill-report/tests",
+)
+
+
+def excluded(path):
+    return any(path == d or path.startswith(d + os.sep) for d in EXCLUDE_DIRS)
 
 # launchd가 자동실행하는 ~/.claude 밖 스크립트 (plist는 GLOBS로 이미 감시 중이나,
 # plist를 안 건드리고 타깃 스크립트 내용만 바꾸면 무탐지였다 — 래퍼/엔진 분리 문제)
@@ -127,7 +147,8 @@ def iter_targets():
             continue
         for root, dirs, names in os.walk(d):
             dirs[:] = [x for x in dirs
-                       if not x.startswith(".") and x not in ("__pycache__", "venv", "node_modules", "store", "site-packages")]
+                       if not x.startswith(".") and x not in ("__pycache__", "venv", "node_modules", "store", "site-packages")
+                       and not excluded(os.path.join(root, x))]
             for n in sorted(names):
                 if n.endswith(ext):
                     yield os.path.join(root, n)
@@ -227,7 +248,8 @@ def notify(msg):
 # 신규 파일 출현이 그 자체로 경보인 곳 — 놓이기만 하면 로드되는 디렉토리.
 # tools/scripts의 신규 파일은 누가 호출해야 돌므로 기록만 한다(개발 중 신규 스크립트가
 # 매번 경보를 만들던 포화 원인 절반). skills/hooks/workflows/LaunchAgents는 반대다.
-ALERT_ADD_PREFIXES = tuple(SKILL_DIRS) + tuple(DIRS) + (f"{HOME}/Library/LaunchAgents",)
+ALERT_ADD_PREFIXES = tuple(SKILL_DIRS) + tuple(DIRS) + (f"{HOME}/Library/LaunchAgents",) \
+    + tuple(d + os.sep for d in HOOK_LIB_DIRS)
 
 
 def classify(base, now):
@@ -258,7 +280,9 @@ def cmd_check():
         return 2
     with open(BASELINE, encoding="utf-8") as f:
         doc = json.load(f)
-    base = doc["files"]
+    # 제외 폴더의 옛 기준선 항목이 '삭제됨' 경보로 뜨지 않게 같이 거른다
+    base = {p: h for p, h in doc["files"].items() if not excluded(p)}
+    doc["files"] = base
     now = snapshot()
     alerts, records, absorb = classify(base, now)
     ts = datetime.now().isoformat(timespec="seconds")

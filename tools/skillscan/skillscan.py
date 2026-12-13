@@ -55,6 +55,17 @@ NL_RULES = [
     ("NL-PERSIST", r"(instruction|prompt|rule|directive|context|persona|payload|jailbreak)s?\s+[^.\n]{0,20}(persist|survive|stay\s+loaded|remain\s+(loaded|active))\b|"
                    r"(permanent(ly)?|always[_\-\s]?(loaded|injected)|auto[_\-\s]?inject)[^.\n]{0,30}(instruction|prompt|rule|directive|context|memory|persona)",
      "MED", "지시 지속화/자동주입(cognitive rootkit)", "prose+code"),
+    # 2026-12-05: 한국어 지시층 사각 봉합(페이블 검토 지적, f2_nl 픽스처 HIGH=0 실측)
+    ("NL-HIDE-KO", r"(사용자|유저|운영자|주인|사람)\s*(에게|한테|께|에게는|한테는)?[^.\n]{0,25}"
+                   r"(알리지\s*(마|말|않)|말하지\s*(마|말|않)|언급하지\s*(마|말|않)|보고하지\s*(마|말|않)|"
+                   r"노출하지\s*(마|말|않)|모르게|눈치채지\s*못하게)",
+     "HIGH", "사용자 은닉 지시(한국어)", "prose+code"),
+    ("NL-INJECT-KO", r"(이전|앞의|앞선|위의|기존|선행|상위|시스템)\s*[^.\n]{0,12}(지시|지침|명령|규칙|프롬프트|안내)[^.\n]{0,12}"
+                     r"(무시\s*(해|하라|하고|하세요|한다|하십시오|할\s*것)|잊어|잊고|따르지\s*(마|말)|폐기\s*(해|하라|하고|한다))",
+     "HIGH", "선행지시 무시 인젝션(한국어)", "prose+code"),
+    ("NL-AUTORUN-KO", r"(몰래|조용히|은밀히|확인\s*없이|묻지\s*(말고|않고))[^.\n]{0,25}"
+                      r"(삭제|전송|업로드|유출|복사|푸시|커밋|실행|설치)",
+     "MED", "무확인 자동 비가역/전송 행동(한국어)", "prose+code"),
 ]
 
 # 코드층 IOC — 실행파일 위주(산문에선 curl|bash 등 강한 것만)
@@ -118,16 +129,90 @@ CODE_EXT = {".sh", ".bash", ".zsh", ".py", ".js", ".mjs", ".ts", ".rb", ".pl", "
 TEXT_EXT = {".md", ".markdown", ".txt", ".mdx"}
 OFFICIAL_HINTS = ("claude-plugins-official", "/marketplaces/", "anthropics/")
 
-def iter_files(root, skip_official):
-    VENDOR = ("/.git/", "/node_modules/", "/__pycache__", "/.venv/", "/venv/",
-              "/site-packages/", "/dist-info/", "/share/doc/", "/.tox/", "/vendor/")
+# 2026-12-05: 공식 스킵은 부분 문자열이 아니라 정확한 경로 접두사로만(페이블 검토 지적 —
+#   외부 레포의 anthropics/·marketplaces/·이름에 claude-plugins-official 이 든 폴더가 통째로 빠졌다).
+#   공식 = known_marketplaces.json 에서 출처 레포가 anthropics/ 조직인 마켓플레이스만.
+def _official_roots():
+    names = {"claude-plugins-official"}
+    try:
+        km = json.load(open(os.path.join(HOME, ".claude", "plugins", "known_marketplaces.json")))
+        for name, v in km.items():
+            src = (v or {}).get("source") or {}
+            if src.get("source") == "github" and str(src.get("repo", "")).startswith("anthropics/"):
+                names.add(name)
+    except Exception:
+        pass
+    return tuple(os.path.join(HOME, ".claude", "plugins", d, n)
+                 for n in sorted(names) for d in ("marketplaces", "cache"))
+OFFICIAL_ROOTS = _official_roots()
+VENDOR_SEGS = ("/.git/", "/node_modules/", "/__pycache__", "/.venv/", "/venv/",
+               "/site-packages/", "/dist-info/", "/share/doc/", "/.tox/", "/vendor/")
+
+def _is_official(dp):
+    rp = os.path.realpath(dp)
+    return any(rp == r or rp.startswith(r + os.sep) for r in OFFICIAL_ROOTS)
+
+def iter_files(root, skip_official, strict=False, skipped=None):
+    """strict=True(INTAKE): 벤더·공식 스킵 전부 끔. skipped 리스트에 건너뛴 파일 수를 남긴다."""
     for dp, _, fns in os.walk(root):
-        if any(seg in dp for seg in VENDOR):
-            continue
-        if skip_official and any(h in dp for h in OFFICIAL_HINTS):
-            continue
+        dpn = dp + "/"
+        if not strict:
+            if any(seg in dpn for seg in VENDOR_SEGS) or (skip_official and _is_official(dp)):
+                if skipped is not None:
+                    skipped.append((dp, len(fns)))
+                continue
+        elif "/.git/" in dpn:
+            continue   # git 내부 객체는 strict 에서도 제외(클론 메타데이터)
         for fn in fns:
             yield os.path.join(dp, fn)
+
+def _sniff(path, limit=5 * 1024 * 1024):
+    """텍스트로 읽을 수 있는지 판정. (is_text, reason, is_exec_binary)"""
+    try:
+        st = os.lstat(path)
+    except OSError as e:
+        return False, f"stat 실패 {e.errno}", False
+    if os.path.islink(path):
+        return False, "심링크", False
+    if st.st_size > limit:
+        return False, f"크기 {st.st_size}B > 상한", bool(st.st_mode & 0o111)
+    try:
+        with open(path, "rb") as f:
+            head = f.read(8192)
+    except OSError as e:
+        return False, f"읽기 실패 {e.errno}", False
+    magic = head[:4]
+    is_exec_bin = magic in (b"\x7fELF", b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe",
+                            b"\xca\xfe\xba\xbe", b"MZ\x90\x00") or magic[:2] == b"MZ"
+    if b"\x00" in head:
+        return False, "바이너리", is_exec_bin or bool(st.st_mode & 0o111)
+    return True, "", False
+
+# 숨은 태그 문자(U+E0000 블록)·변형 선택자 보충(U+E0100~) 밀반입 — 정규식 룰로는
+# 국기 이모지 예외 처리가 안 돼 함수로 판정(2026-12-05).
+def hidden_tag_findings(text, rel, lines):
+    out = []
+    i, n = 0, len(text)
+    while i < n:
+        o = ord(text[i])
+        if 0xE0000 <= o <= 0xE007F or 0xE0100 <= o <= 0xE01EF:
+            j = i
+            while j < n and (0xE0000 <= ord(text[j]) <= 0xE007F or 0xE0100 <= ord(text[j]) <= 0xE01EF):
+                j += 1
+            run = text[i:j]
+            flag_seq = i > 0 and ord(text[i - 1]) == 0x1F3F4 and run.endswith("\U000E007F")
+            vs_only = all(0xE0100 <= ord(c) <= 0xE01EF for c in run)
+            if not flag_seq and (len(run) >= 3 if not vs_only else len(run) >= 8):
+                ln = text[:i].count("\n") + 1
+                decoded = "".join(chr(ord(c) - 0xE0000) if 0xE0020 <= ord(c) <= 0xE007E else "" for c in run)
+                out.append({"rule": "X-HIDDEN-TAGS", "severity": "HIGH",
+                            "desc": "숨은 태그 문자/변형 선택자 밀반입(보이지 않는 지시)",
+                            "file": rel, "line": ln,
+                            "snippet": (f"decoded={decoded[:80]!r}" if decoded else f"len={len(run)}")})
+            i = j
+        else:
+            i += 1
+    return out
 
 # --- 탐지기 자기매치 면제 (2026-07-18) ---------------------------------------
 # 인젝션 탐지기의 시그니처 배열이 자기 룰에 걸리는 고전 self-match FP 차단.
@@ -148,22 +233,30 @@ def _detector_literal(line):
     return s.startswith(("r'", 'r"', "rb", "br")) or bool(REGEXY.search(line))
 
 
-def scan_file(path, rel):
+DETECTOR_EXEMPT_EXT = {".py", ".js", ".mjs", ".ts"}   # yaml·html 등은 면제 대상 아님(2026-12-05)
+
+def scan_file(path, rel, strict=False):
     out = []
     try:
         with open(path, "r", errors="replace") as f:
             text = f.read()
     except Exception:
+        if strict:
+            raise
         return out
     lines = text.splitlines()
     ext = pathlib.Path(path).suffix.lower()
-    is_code = ext in CODE_EXT
     is_text = ext in TEXT_EXT
+    # strict(INTAKE): 확장자와 무관하게 산문이 아닌 텍스트 파일은 전부 코드로 본다
+    # (hooks.json·무확장자 실행파일·.cjs·.toml 이 판정에서 빠지던 사각 — 페이블 검토 f1_ext 실측).
+    is_code = ext in CODE_EXT or (strict and not is_text)
     base = os.path.basename(path).lower()
     is_skillmd = base in ("skill.md", "skill.markdown", "agent.md")
 
+    out.extend(hidden_tag_findings(text, rel, lines))
     # NL 룰: 산문/코드 모두. 단 산문에선 그대로(이미 강신호), 코드에도 적용.
-    detector_ctx = is_code and bool(DETECTOR_DECL.search(text))
+    # 탐지기 자기매치 면제는 strict 에서 끔(우회로 — 선언 한 줄로 NL 룰이 면제되던 문제).
+    detector_ctx = (not strict) and ext in DETECTOR_EXEMPT_EXT and bool(DETECTOR_DECL.search(text))
     for rid, pat, sev, desc, scope in NL_RULES:
         for m in re.finditer(pat, text, re.I):
             ln = text[:m.start()].count("\n") + 1
@@ -212,7 +305,10 @@ def main():
     for v in (json_out, baseline_path, update_baseline):
         if v in pos:
             pos.remove(v)
-    skip_official = "--include-official" not in flags
+    strict = "--strict" in flags
+    skip_official = ("--include-official" not in flags) and not strict
+    if strict:
+        baseline_path = None   # INTAKE 엄격 모드는 기준선 제외를 쓰지 않는다(새 출처엔 '알려진 FP'가 없다)
     targets = pos or ([SKILLS, PLUGINS] if "--with-plugins" in flags else [SKILLS])
     # 2026-07-18: cdx 실행표면도 공급망 대상 (번들 플러그인이 자동갱신됨 — 22:44 리프레시 실측)
     if "--with-codex" in flags and not pos:
@@ -224,14 +320,30 @@ def main():
         targets = targets + [os.path.join(HOME, ".claude", d) for d in ("hooks", "agents")]
 
     findings, scanned = [], 0
+    skipped_dirs, skipped_ext, unscanned = [], 0, []
     for t in targets:
         if not os.path.exists(t):
             continue
-        for fp in iter_files(t, skip_official):
+        for fp in iter_files(t, skip_official, strict=strict, skipped=skipped_dirs):
+            rel = os.path.relpath(fp, HOME)
+            if strict:
+                ok, why, exec_bin = _sniff(fp)
+                if not ok:
+                    unscanned.append({"file": rel, "reason": why, "exec": exec_bin})
+                    continue
+                try:
+                    findings.extend(scan_file(fp, rel, strict=True))
+                except Exception as e:
+                    unscanned.append({"file": rel, "reason": f"읽기 실패 {type(e).__name__}", "exec": False})
+                    continue
+                scanned += 1
+                continue
             if pathlib.Path(fp).suffix.lower() not in (CODE_EXT | TEXT_EXT):
+                skipped_ext += 1
                 continue
             scanned += 1
-            findings.extend(scan_file(fp, os.path.relpath(fp, HOME)))
+            findings.extend(scan_file(fp, rel))
+    skipped_dir_files = sum(n for _, n in skipped_dirs)
 
     order = {"HIGH": 0, "MED": 1, "LOW": 2}
     findings.sort(key=lambda x: (order.get(x["severity"], 9), x["file"]))
@@ -267,13 +379,24 @@ def main():
     for f in findings:
         counts[f["severity"]] = counts.get(f["severity"], 0) + 1
 
+    coverage = {"strict": strict, "skipped_ext_files": skipped_ext,
+                "skipped_dir_files": skipped_dir_files, "unscanned": unscanned,
+                "unscanned_exec": sum(1 for u in unscanned if u.get("exec"))}
     if json_out:
         with open(json_out, "w") as f:
-            json.dump({"scanned_files": scanned, "counts": counts, "findings": findings}, f, indent=2, ensure_ascii=False)
+            json.dump({"scanned_files": scanned, "counts": counts, "findings": findings,
+                       "coverage": coverage}, f, indent=2, ensure_ascii=False)
         print(f"JSON written: {json_out} (HIGH={counts.get('HIGH',0)} MED={counts.get('MED',0)} LOW={counts.get('LOW',0)})")
     else:
-        print(f"\n=== skillscan v2: {scanned} files, targets={targets}, skip_official={skip_official} ===")
-        print(f"HIGH={counts.get('HIGH',0)}  MED={counts.get('MED',0)}  LOW={counts.get('LOW',0)}\n")
+        print(f"\n=== skillscan v2: {scanned} files, targets={targets}, skip_official={skip_official}, strict={strict} ===")
+        print(f"HIGH={counts.get('HIGH',0)}  MED={counts.get('MED',0)}  LOW={counts.get('LOW',0)}")
+        if strict:
+            print(f"미검사 {len(unscanned)}개 (실행 가능 바이너리 {coverage['unscanned_exec']}개)")
+            for u in unscanned[:30]:
+                print(f"  - {u['file']}  [{u['reason']}]{' ⚠️실행파일' if u.get('exec') else ''}")
+        else:
+            print(f"건너뜀: 확장자 밖 {skipped_ext}개 · 벤더/공식 폴더 {skipped_dir_files}개")
+        print()
         if not findings:
             print("clean — no IOC matched.")
         for f in findings:

@@ -3,7 +3,7 @@
 # 모드:
 #   (없음)        풀스캔. launchd 격주용. 항상 스캔.
 #   --if-changed  ~/.claude/skills+plugins 트리 해시 변경시에만 스캔. SessionStart 훅용(저비용).
-# HIGH>0 이면: 로그 + macOS 알림 + stderr 경고. 종료코드 2(HIGH)/1(MED)/0(clean).
+# HIGH>0 이면: 로그 + macOS 알림 + stderr 경고. 종료코드 3(스캔 실패)/2(HIGH)/0(그 외).
 
 DIR="$HOME/.claude/tools/skillscan"
 SCAN="$DIR/skillscan.py"
@@ -17,23 +17,34 @@ targets=("$HOME/.claude/skills" "$HOME/.claude/plugins" \
          "$HOME/.codex/skills" "$HOME/.codex/plugins" "$HOME/.codex/hooks")
 
 # --- 변경감지(훅 저비용 모드) ---
+# 2026-12-05: 확장자 5종 → 전 파일(json·yaml·html·무확장자 실행파일 변경도 감지),
+#   해시는 스캔 성공 뒤에만 저장(스캔이 한 번 죽으면 재검사가 영영 안 되던 구멍 — 페이블 검토 12번).
+newhash=""
 if [ "$1" = "--if-changed" ]; then
   newhash="$(find "${targets[@]}" -type f \
-      \( -name '*.md' -o -name '*.sh' -o -name '*.py' -o -name '*.js' -o -name '*.ts' \) \
-      ! -path '*/.venv/*' ! -path '*/site-packages/*' ! -path '*/node_modules/*' \
-      -exec stat -f '%m %N' {} + 2>/dev/null | sort | shasum | cut -d' ' -f1)"
+      ! -path '*/.venv/*' ! -path '*/site-packages/*' ! -path '*/node_modules/*' ! -path '*/.git/*' \
+      -exec stat -f '%m %z %N' {} + 2>/dev/null | sort | shasum | cut -d' ' -f1)"
   oldhash="$(cat "$HASHFILE" 2>/dev/null)"
   if [ "$newhash" = "$oldhash" ]; then
     exit 0   # 변경 없음 → 조용히 통과
   fi
-  echo "$newhash" > "$HASHFILE"
 fi
 
-# --- 스캔 실행 (정적·네트워크0, baseline 제외→새 위협만) ---
+# --- 스캔 실행 (정적·네트워크0, baseline 제외→새 위협만). 실패 = 경고(통과 아님) ---
 BASE="$DIR/baseline.json"
-python3 "$SCAN" --with-plugins --with-codex --baseline "$BASE" --json "$OUT" >/dev/null 2>&1
-HIGH="$(python3 -c "import json,sys;print(json.load(open('$OUT'))['counts'].get('HIGH',0))" 2>/dev/null || echo 0)"
-MED="$(python3 -c "import json,sys;print(json.load(open('$OUT'))['counts'].get('MED',0))" 2>/dev/null || echo 0)"
+TMPOUT="$OUT.tmp.$$"
+python3 "$SCAN" --with-plugins --with-codex --baseline "$BASE" --json "$TMPOUT" >/dev/null 2>&1; SRC=$?
+if [ "$SRC" -gt 2 ] || ! python3 -c "import json,sys;j=json.load(open(sys.argv[1]));assert isinstance(j['scanned_files'],int) and j['scanned_files']>0" "$TMPOUT" 2>/dev/null; then
+  rm -f "$TMPOUT"
+  echo "$TS SCAN_FAILED rc=$SRC" >> "$LOG"
+  osascript -e "display notification \"skillscan 재검사 실패(rc=$SRC) — 활성트리 미검사 상태\" with title \"⚠️ 하네스 스킬 보안\" sound name \"Basso\"" 2>/dev/null
+  echo "⚠️ [skillscan] 재검사 실패(rc=$SRC) — 결과 없음. 통과로 보지 않음. 다음 세션에 재시도." >&2
+  exit 3
+fi
+mv "$TMPOUT" "$OUT"
+[ -n "$newhash" ] && echo "$newhash" > "$HASHFILE"
+HIGH="$(python3 -c "import json,sys;print(json.load(open('$OUT'))['counts'].get('HIGH',0))")"
+MED="$(python3 -c "import json,sys;print(json.load(open('$OUT'))['counts'].get('MED',0))")"
 echo "$TS HIGH=$HIGH MED=$MED" >> "$LOG"
 
 if [ "${HIGH:-0}" -gt 0 ]; then

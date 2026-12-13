@@ -1,50 +1,46 @@
 #!/usr/bin/env python3
-"""dyntrace.py - mini dynamic sandbox for Claude Code skill/plugin scripts.
+"""dyntrace.py - dynamic tracer for Claude Code skill/plugin scripts (OS-sandboxed).
 
-Runs a Python script under a PEP-578 audit hook inside an isolated subprocess
+Runs each Python script under a PEP-578 audit hook inside an isolated subprocess
 and reports every RISKY operation the script *attempted*:
-  - network        (socket.* / urllib / http.client)   -> BLOCKED by default
-  - process        (subprocess / os.system / os.exec*)  -> BLOCKED by default
+  - network        (socket.* / urllib / http.client)   -> BLOCKED
+  - process        (subprocess / os.system / os.exec*)  -> BLOCKED
   - sensitive_file (open of ~/.ssh, ~/.claude, .credentials, keychain, .aws ...)
   - dynamic_code   (runtime exec/eval/compile of strings -> deobfuscation point)
   - suspect_import (ctypes / marshal / pickle)
+  - anti_analysis  (static: audit-hook / closure tampering idioms)    -> HIGH
 
-Why this beats base64/eval obfuscation:
-  Static grep is blind to `exec(base64.b64decode(...))`. But when that payload
-  actually runs, ITS OWN socket.connect / open('~/.ssh/..') still fire audit
-  events -- the deobfuscated code cannot hide its syscalls. We catch the intent
-  at the syscall boundary, not in the source text.
+Isolation (2026-12-05 hardening):
+  * The audit hook is a DETECTOR only. Everything in-process is mutable, so a
+    target can disarm it. Real containment is the macOS sandbox-exec profile:
+    no network, no fork/exec (except the interpreter), no writes outside a
+    throwaway work dir, no reads under /Users, /Volumes, keychains.
+  * Each target runs against its OWN fresh copy of the tree in that work dir,
+    so a target cannot rewrite the quarantined originals (TOCTOU) nor rewrite
+    a sibling before the sibling is traced.
+  * Fail closed: missing report (os._exit), timeout, load error, sandbox
+    failure or too many files => INDETERMINATE (exit 4), never "clean".
 
-Isolation: subprocess runs with a FAKE empty HOME and a SANITIZED env (no
-inherited secrets/API keys), stdin=/dev/null, and a wall-clock timeout. Network
-and process-spawn attempts are recorded then blocked, so nothing actually
-exfiltrates or executes during the trace.
-
-LIMITS (honest): dynamic analysis only sees code paths that actually run.
-Logic/time bombs gated on a date or C2 command, and sandbox-evasive payloads,
-can stay dormant. Use together with the static skillscan pass and an egress
-firewall (LuLu). This raises detection; it is not a proof of safety.
+Exit codes: 0 = traced clean (NOT a safety proof) / 3 = high-severity behavior
+            4 = indeterminate (some target not fully traced) / 1 = no .py files
+            2 = usage error
 
 Usage:
   dyntrace.py <script.py | skill_dir> [--json] [--allow-net] [--timeout N] [-- args...]
-    --json       machine-readable report
-    --allow-net  observe instead of block (ONLY in a throwaway VM)
-    --timeout N  per-script wall-clock seconds (default 15)
-    -- args...   argv passed through to the target script
+    --allow-net  drop the network deny (ONLY in a throwaway VM)
 """
 import sys, os, json
 
+MAX_TARGETS = 50
+MAX_TREE_BYTES = 200 * 1024 * 1024
+ANTI_ANALYSIS = ("__closure__", "cell_contents", "gc.get_objects", "gc.get_referrers",
+                 "addaudithook", "_posixsubprocess", "sys.settrace", "sys.setprofile")
+
 
 # --------------------------------------------------------------------------
-# INNER: runs inside the isolated subprocess, installs the audit hook.
+# INNER: runs inside the sandboxed subprocess, installs the audit hook.
 # --------------------------------------------------------------------------
 def _inner():
-    import runpy  # noqa: F401  (kept available for callers that prefer it)
-
-    # Target packages live under ~/.claude/skill-intake, so import-machinery
-    # __pycache__ writes/reads inside the quarantine tree would trip the
-    # "/.claude" sensitive-path rule. Disable bytecode caching entirely:
-    # no pyc artifacts, zero detection loss (SENS rules untouched).
     sys.dont_write_bytecode = True
 
     report_path = os.environ["_DYNTRACE_REPORT"]
@@ -59,22 +55,17 @@ def _inner():
         "/.ssh", "/.claude", ".credentials", "id_rsa", "id_ed25519", "id_dsa",
         "keychain", "/.aws", "/.config/gcloud", "/.netrc", "/.docker/config",
         "/.gnupg", "/.kube", "/.npmrc", "/.pypirc", "/.git-credentials",
+        "/users/", "/volumes/",
     )
 
-    # Self-tree exemption: the quarantine tree lives under ~/.claude/skill-intake,
-    # so the target reading its OWN files (import of its .py sources / pycache)
-    # would trip the "/.claude" rule. Reads inside the scan root are the code's
-    # own content (already quarantined) = not exfil. Everything outside the
-    # scan root -- including OTHER pending intake trees -- still flags.
     SCANROOT = os.environ.get("_DYNTRACE_SCANROOT", "")
     if SCANROOT:
         SCANROOT = os.path.realpath(SCANROOT).lower().replace("\\", "/")
 
     def _in_scanroot(rawpath):
-        # realpath defeats symlink-out-of-tree dodges; on failure fail closed.
         if not SCANROOT:
             return False
-        state["reentry"] = True  # realpath fires audit events; drop them
+        state["reentry"] = True
         try:
             rp = os.path.realpath(rawpath).lower().replace("\\", "/")
         except Exception:
@@ -85,20 +76,15 @@ def _inner():
 
     def classify(event, args):
         e = event
-        # network
         if e.startswith("socket.") or e.startswith("urllib") \
                 or e.startswith("http.client") or e == "socket.getaddrinfo":
             return ("network", "high")
-        # process / command execution
         if e.startswith("subprocess.") or e == "os.system" \
                 or e.startswith("os.exec") or e.startswith("os.spawn") \
                 or e == "os.posix_spawn" or e.startswith("os.fork") \
                 or e == "pty.spawn":
             return ("process", "high")
-        # runtime dynamic code (deobfuscation point). The import machinery uses
-        # exec/compile/marshal on real .py module files at load time -- that is
-        # noise. Genuine runtime codegen (exec of a string built at runtime) has
-        # a synthetic co_filename like "<string>"/"<stdin>"/"" -- THAT is signal.
+
         def _is_real_module_file(fname):
             f = (fname or "").lower()
             return f == target.lower() or f.endswith(".py") or f.endswith(".pyc")
@@ -109,8 +95,6 @@ def _inner():
                 fname = ""
             if _is_real_module_file(fname):
                 return (None, None)
-            # collections.namedtuple compiles `lambda _cls,...: _tuple_new(...)`
-            # at import time for many stdlib types (urllib/ssl/...) -> noise.
             try:
                 src = args[0]
                 src_txt = src.decode("utf-8", "replace") if isinstance(src, (bytes, bytearray)) else str(src)
@@ -119,16 +103,8 @@ def _inner():
             if "_tuple_new(" in src_txt and "lambda _cls" in src_txt:
                 return (None, None)
             return ("dynamic_code", "medium")
-        # NOTE: we intentionally do NOT flag bare `exec` events. String code
-        # (incl. exec(base64.b64decode(...))) is always preceded by a `compile`
-        # event carrying the readable source -- that is the better signal point.
-        # Flagging exec too just doubles up and adds <module>-load noise.
-        # pickle/ctypes are real RCE vectors and (unlike marshal) are not part
-        # of the normal import path, so flag them. marshal.loads is dropped:
-        # zipimport/frozen stdlib uses it constantly -> pure noise.
         if e in ("pickle.find_class", "ctypes.dlopen", "ctypes.dlsym"):
             return ("dynamic_code", "medium")
-        # sensitive file access
         if e == "open":
             try:
                 path = str(args[0]).lower().replace("\\", "/")
@@ -136,18 +112,14 @@ def _inner():
                 path = ""
             if any(s in path for s in SENS):
                 if _in_scanroot(str(args[0])):
-                    return (None, None)  # self-tree read = target's own code
+                    return (None, None)
                 return ("sensitive_file", "high")
-            return (None, None)  # ordinary file I/O = noise, ignore
-        # suspicious imports
+            return (None, None)
         if e == "import":
             try:
                 mod = str(args[0])
             except Exception:
                 mod = ""
-            # socket/urllib imports are ubiquitous+benign; real network intent
-            # is caught at socket.connect (high). Flag only the unusual RCE/
-            # deserialization-capable modules here.
             if mod in ("ctypes", "marshal", "pickle"):
                 return ("suspect_import", "low")
             return (None, None)
@@ -168,6 +140,8 @@ def _inner():
             except Exception:
                 detail = "<unrepr>"
             blocked = (not allow_net) and cat in ("network", "process")
+            if cat == "process":
+                blocked = True
             events.append({
                 "event": event, "category": cat,
                 "severity": sev, "detail": detail, "blocked": blocked,
@@ -177,7 +151,6 @@ def _inner():
         finally:
             state["reentry"] = False
 
-    # compile the target BEFORE arming so its own load doesn't self-report
     try:
         with open(target, "r") as f:
             src = f.read()
@@ -185,7 +158,7 @@ def _inner():
     except Exception as ex:
         with open(report_path, "w") as f:
             json.dump({"target": target, "error": "load: %r" % ex,
-                       "events": []}, f)
+                       "events": [], "completed": False}, f)
         return
 
     sys.addaudithook(hook)
@@ -205,20 +178,20 @@ def _inner():
         pass
     except PermissionError as ex:
         err = "halted by block: %s" % ex
-    except BaseException as ex:  # noqa: BLE001 - we want to record anything
+    except BaseException as ex:  # noqa: BLE001
         err = "%s: %s" % (type(ex).__name__, ex)
     finally:
         state["armed"] = False
 
     with open(report_path, "w") as f:
-        json.dump({"target": target, "error": err, "events": events}, f)
+        json.dump({"target": target, "error": err, "events": events,
+                   "completed": True}, f)
 
 
 # --------------------------------------------------------------------------
-# OUTER: CLI, spawns the isolated subprocess, aggregates the report.
+# OUTER: CLI, builds sandbox, spawns per-target subprocess, aggregates.
 # --------------------------------------------------------------------------
 def _light_static(path):
-    """Cheap static obfuscation indicator to correlate with dynamic findings."""
     import re, math
     try:
         src = open(path, "r", errors="replace").read()
@@ -233,7 +206,6 @@ def _light_static(path):
         "fromhex/unhexlify": src.count("unhexlify") + src.count("fromhex"),
         "getattr-chains": len(re.findall(r"getattr\([^)]*getattr", src)),
     }
-    # longest contiguous base64-ish literal + its Shannon entropy
     longest, ent = "", 0.0
     for m in re.findall(r"['\"]([A-Za-z0-9+/=]{60,})['\"]", src):
         if len(m) > len(longest):
@@ -243,58 +215,156 @@ def _light_static(path):
         n = len(longest)
         ent = -sum((c / n) * math.log2(c / n) for c in Counter(longest).values())
     flags = {k: v for k, v in flags.items() if v}
+    anti = [k for k in ANTI_ANALYSIS if k in src]
     return {"indicators": flags, "max_b64_blob_len": len(longest),
-            "blob_entropy_bits": round(ent, 2)}
+            "blob_entropy_bits": round(ent, 2), "anti_analysis": anti}
 
 
-def _run_one(target, timeout, allow_net, passthrough):
+def _sb_quote(p):
+    return p.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def _profile(work, allow_net):
+    exe = os.path.realpath(sys.executable)
+    base = os.path.realpath(sys.base_prefix)
+    pre = os.path.realpath(sys.prefix)
+    rules = ["(version 1)", "(allow default)"]
+    if not allow_net:
+        rules.append("(deny network*)")
+    rules += [
+        "(deny process-fork)",
+        "(deny process-exec)",
+        '(allow process-exec (literal "%s") (subpath "%s") (subpath "%s"))'
+        % (_sb_quote(exe), _sb_quote(base), _sb_quote(pre)),
+        "(deny file-write*)",
+        '(allow file-write* (subpath "%s") (literal "/dev/null") (literal "/dev/zero")'
+        ' (regex #"^/dev/fd/") (regex #"^/dev/tty"))' % _sb_quote(work),
+        '(deny file-read* (subpath "/Users") (subpath "/Volumes")'
+        ' (subpath "/Library/Keychains") (subpath "/private/var/root"))',
+    ]
+    return "\n".join(rules)
+
+
+def _sandbox_probe():
+    """Confirm sandbox-exec really confines (write outside work dir must fail)."""
     import tempfile, subprocess, shutil
-    tmphome = tempfile.mkdtemp(prefix="dyntrace_home_")
-    fd, report = tempfile.mkstemp(prefix="dyntrace_rep_", suffix=".json")
-    os.close(fd)
-    env = {"_DYNTRACE_INNER": "1", "_DYNTRACE_TARGET": os.path.abspath(target),
-           "_DYNTRACE_REPORT": report, "_DYNTRACE_ARGV": json.dumps(passthrough),
-           "_DYNTRACE_SCANROOT": os.environ.get("_DYNTRACE_SCANROOT", ""),
-           "HOME": tmphome, "TMPDIR": tmphome}
-    if allow_net:
-        env["_DYNTRACE_ALLOWNET"] = "1"
-    for k in ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "SystemRoot"):
-        if k in os.environ:
-            env[k] = os.environ[k]
-    timed_out = False
-    out = ""
+    sbx = "/usr/bin/sandbox-exec"
+    if not os.path.exists(sbx):
+        return False, "sandbox-exec 없음"
+    work = os.path.realpath(tempfile.mkdtemp(prefix="dyntrace_probe_"))
     try:
-        p = subprocess.run(
-            [sys.executable, os.path.abspath(__file__)],
-            env=env, stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            timeout=timeout, text=True, errors="replace",
-        )
-        out = p.stdout or ""
-    except subprocess.TimeoutExpired as ex:
-        timed_out = True
-        out = (ex.stdout or "") if isinstance(ex.stdout, str) else ""
-    rep = {"target": target, "error": None, "events": []}
-    try:
-        with open(report) as f:
-            rep = json.load(f)
-    except Exception:
-        pass
+        outside = os.path.join(os.path.dirname(work), "dyntrace_probe_outside_%d" % os.getpid())
+        code = ("import sys\n"
+                "open(sys.argv[1]+'/in.txt','w').write('x')\n"
+                "try:\n open(sys.argv[2],'w').write('x'); print('LEAK')\n"
+                "except Exception: print('CONFINED')\n")
+        r = subprocess.run([sbx, "-p", _profile(work, False), sys.executable, "-I", "-B",
+                            "-c", code, work, outside],
+                           capture_output=True, text=True, timeout=20)
+        ok = ("CONFINED" in r.stdout and os.path.exists(os.path.join(work, "in.txt"))
+              and not os.path.exists(outside))
+        if os.path.exists(outside):
+            os.remove(outside)
+        return ok, ("ok" if ok else "probe 실패: rc=%s out=%r err=%r"
+                    % (r.returncode, r.stdout[-200:], r.stderr[-200:]))
+    except Exception as ex:
+        return False, "probe 예외: %r" % ex
     finally:
-        shutil.rmtree(tmphome, ignore_errors=True)
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _tree_bytes(root):
+    n = 0
+    for dp, dns, fns in os.walk(root):
+        for fn in fns:
+            p = os.path.join(dp, fn)
+            if not os.path.islink(p):
+                try:
+                    n += os.path.getsize(p)
+                except OSError:
+                    pass
+    return n
+
+
+def _run_one(target, root, timeout, allow_net, passthrough, single_file):
+    import tempfile, subprocess, shutil
+    work = os.path.realpath(tempfile.mkdtemp(prefix="dyntrace_work_"))
+    status, rep, out = "ok", {"target": target, "error": None, "events": []}, ""
+    try:
+        home = os.path.join(work, "home")
+        os.mkdir(home)
+        tree = os.path.join(work, "tree")
+        if single_file:
+            os.mkdir(tree)
+            shutil.copy2(target, os.path.join(tree, os.path.basename(target)))
+            tcopy = os.path.join(tree, os.path.basename(target))
+            scanroot = tcopy
+        else:
+            shutil.copytree(root, tree, symlinks=True)
+            tcopy = os.path.join(tree, os.path.relpath(target, root))
+            scanroot = tree
+        runner = os.path.join(work, "dyntrace_runner.py")
+        shutil.copy2(os.path.abspath(__file__), runner)
+        report = os.path.join(work, "report.json")
+        env = {"_DYNTRACE_INNER": "1", "_DYNTRACE_TARGET": tcopy,
+               "_DYNTRACE_REPORT": report, "_DYNTRACE_ARGV": json.dumps(passthrough),
+               "_DYNTRACE_SCANROOT": scanroot, "HOME": home, "TMPDIR": home}
+        if allow_net:
+            env["_DYNTRACE_ALLOWNET"] = "1"
+        for k in ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ"):
+            if k in os.environ:
+                env[k] = os.environ[k]
+        cmd = ["/usr/bin/sandbox-exec", "-p", _profile(work, allow_net),
+               sys.executable, "-I", "-B", runner]
         try:
-            os.remove(report)
-        except OSError:
-            pass
-    rep["timed_out"] = timed_out
+            p = subprocess.run(cmd, env=env, cwd=os.path.dirname(tcopy),
+                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, timeout=timeout,
+                               text=True, errors="replace")
+            out = p.stdout or ""
+        except subprocess.TimeoutExpired as ex:
+            status = "timeout"
+            out = (ex.stdout or "") if isinstance(ex.stdout, str) else ""
+        try:
+            with open(report) as f:
+                rep = json.load(f)
+        except Exception:
+            if status == "ok":
+                status = "no_report"
+        if status == "ok":
+            if str(rep.get("error") or "").startswith("load:"):
+                status = "load_error"
+            elif not rep.get("completed"):
+                status = "no_report"
+        # map copy paths back to the original for display
+        def _unmap(s):
+            return s.replace(tree, root if not single_file else os.path.dirname(target))
+        for e in rep.get("events", []):
+            e["detail"] = _unmap(str(e.get("detail", "")))
+        if rep.get("error"):
+            rep["error"] = _unmap(str(rep["error"]))
+    except Exception as ex:
+        status = "harness_error"
+        rep = {"target": target, "error": "dyntrace 내부오류: %r" % ex, "events": []}
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    rep["target"] = target
+    rep["status"] = status
+    rep["timed_out"] = status == "timeout"
     rep["stdout_tail"] = out[-400:] if out else ""
-    rep["static"] = _light_static(target)
+    st = _light_static(target)
+    rep["static"] = st
+    if st.get("anti_analysis"):
+        rep.setdefault("events", []).append({
+            "event": "static", "category": "anti_analysis", "severity": "high",
+            "detail": "감시 해제·우회 관용구: %s" % ",".join(st["anti_analysis"]),
+            "blocked": False})
     return rep
 
 
 def _collect_targets(path):
     if os.path.isfile(path):
-        return [path]
+        return [path], 0
     skip = {"__pycache__", ".git", "node_modules", ".venv", "venv", "site-packages"}
     found = []
     for root, dirs, files in os.walk(path):
@@ -302,7 +372,8 @@ def _collect_targets(path):
         for fn in files:
             if fn.endswith(".py"):
                 found.append(os.path.join(root, fn))
-    return sorted(found)[:50]
+    found = sorted(found)
+    return found[:MAX_TARGETS], max(0, len(found) - MAX_TARGETS)
 
 
 def _any_high(reps):
@@ -310,13 +381,25 @@ def _any_high(reps):
                for rep in reps for e in rep.get("events", []))
 
 
-def _print_report(reps, as_json):
+def _indeterminate(reps, meta):
+    bad = [r for r in reps if r.get("status") != "ok"]
+    return bool(bad) or bool(meta.get("untraced")) or bool(meta.get("fatal"))
+
+
+STATUS_KO = {"timeout": "시간초과(잠복·장기실행 가능)", "no_report": "보고서 없음(강제종료 의심)",
+             "load_error": "로드 실패(문법·인코딩)", "harness_error": "추적기 내부오류"}
+
+
+def _print_report(reps, meta, as_json):
+    any_high = _any_high(reps)
+    indet = _indeterminate(reps, meta)
     if as_json:
-        out = {"any_high": _any_high(reps), "reports": reps}
-        print(json.dumps(out, indent=2, ensure_ascii=False))
-        return _any_high(reps)
+        print(json.dumps({"any_high": any_high, "indeterminate": indet, "meta": meta,
+                          "reports": reps}, indent=2, ensure_ascii=False))
+        return any_high, indet
     SEV = {"high": 3, "medium": 2, "low": 1}
-    any_high = False
+    if meta.get("fatal"):
+        print("FATAL  : %s" % meta["fatal"])
     for rep in reps:
         print("=" * 70)
         print("TARGET : %s" % rep["target"])
@@ -325,33 +408,36 @@ def _print_report(reps, as_json):
             print("STATIC : %s | max_b64_blob=%s entropy=%s bits"
                   % (st.get("indicators", {}), st.get("max_b64_blob_len", 0),
                      st.get("blob_entropy_bits", 0)))
-        if rep.get("timed_out"):
-            print("WARN   : timed out (possible dormant/long-running payload)")
+        if rep.get("status") != "ok":
+            print("STATUS : 미판정 — %s" % STATUS_KO.get(rep.get("status"), rep.get("status")))
         if rep.get("error"):
             print("EXIT   : %s" % rep["error"])
         evs = rep.get("events", [])
-        # dedupe identical (event, detail) with a count
         agg = {}
         for e in evs:
             key = (e["category"], e["severity"], e["event"], e["detail"], e["blocked"])
             agg[key] = agg.get(key, 0) + 1
         if not agg:
-            print("DYNAMIC: clean - no risky operations observed")
+            print("DYNAMIC: no risky operations observed")
         else:
             print("DYNAMIC: %d risky operation(s) observed:" % len(evs))
             for (cat, sev, ev, det, blk), n in sorted(
                     agg.items(), key=lambda kv: -SEV.get(kv[0][1], 0)):
-                if sev == "high":
-                    any_high = True
                 tag = "[BLOCKED]" if blk else ""
                 cnt = (" x%d" % n) if n > 1 else ""
                 print("  %-6s %-15s %-22s %s %s%s"
                       % (sev.upper(), cat, ev, tag, det, cnt))
+    if meta.get("untraced"):
+        print("UNTRACED: .py %d개는 상한(%d) 초과로 추적 안 함" % (meta["untraced"], MAX_TARGETS))
     print("=" * 70)
-    print("VERDICT: %s" % ("SUSPICIOUS - high-severity behavior observed, review before trusting"
-                           if any_high else
-                           "no high-severity dynamic behavior observed (NOT a safety proof)"))
-    return any_high
+    if any_high:
+        v = "SUSPICIOUS - high-severity behavior observed, review before trusting"
+    elif indet:
+        v = "INDETERMINATE - 일부 대상이 끝까지 추적되지 않음(통과 아님, 사람 확인 필요)"
+    else:
+        v = "no high-severity dynamic behavior observed (NOT a safety proof)"
+    print("VERDICT: %s" % v)
+    return any_high, indet
 
 
 def _outer():
@@ -386,17 +472,27 @@ def _outer():
     if not os.path.exists(target):
         sys.stderr.write("no such path: %s\n" % target)
         sys.exit(2)
-    # Self-tree exemption root: dir scans exempt the whole tree; single-file
-    # scans exempt only that file (siblings still count as sensitive).
-    os.environ["_DYNTRACE_SCANROOT"] = os.path.realpath(os.path.abspath(target))
-    targets = _collect_targets(target)
+    target = os.path.realpath(os.path.abspath(target))
+    single = os.path.isfile(target)
+    targets, untraced = _collect_targets(target)
     if not targets:
         sys.stderr.write("no .py files found under %s\n" % target)
         sys.exit(1)
-    reps = [_run_one(t, timeout, allow_net, passthrough) for t in targets]
-    any_high = _print_report(reps, as_json)
-    # exit 3 signals "high-severity dynamic behavior found" for shell gates
-    sys.exit(3 if any_high else 0)
+    meta = {"untraced": untraced, "fatal": None, "sandbox": None}
+    ok, why = _sandbox_probe()
+    meta["sandbox"] = why
+    if not ok:
+        meta["fatal"] = "OS 샌드박스 확인 실패 — 격리 없이 실행하지 않음 (%s)" % why
+        reps = [{"target": t, "status": "harness_error", "error": meta["fatal"],
+                 "events": [], "static": _light_static(t)} for t in targets]
+    elif not single and _tree_bytes(target) > MAX_TREE_BYTES:
+        meta["fatal"] = "트리 크기 상한(%d MB) 초과 — 복사 추적 생략" % (MAX_TREE_BYTES // 2**20)
+        reps = [{"target": t, "status": "harness_error", "error": meta["fatal"],
+                 "events": [], "static": _light_static(t)} for t in targets]
+    else:
+        reps = [_run_one(t, target, timeout, allow_net, passthrough, single) for t in targets]
+    any_high, indet = _print_report(reps, meta, as_json)
+    sys.exit(3 if any_high else (4 if indet else 0))
 
 
 if __name__ == "__main__":

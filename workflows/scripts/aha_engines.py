@@ -9,7 +9,7 @@ attack(aha_attack.py)·judge(aha_judge.py)가 cdx/qwen(로컬)/agy를 한 곳에
  - groq 엔진은 2026-09-02 폐기. 사유 둘: ①기본 모델 llama-3.3-70b-versatile이 계정에서 소멸(404
    model_not_found 실조회) ②살아있는 대체 모델로 바꿔도 무료등급 분당토큰 한도 8000이 하네스 전문
    요청(8857~9245 tok)보다 작아 413 상시 발생. 구조적으로 이 워크로드를 못 태운다.
- - agy(Gemini 4 Argon)는 대화형 opt-in 전용 — 키링 OAuth라 detached bg/launchd서 hang(memory agy-cli-verify-slot).
+ - agy(Gemini 4 Neon)는 대화형 opt-in 전용 — 키링 OAuth라 detached bg/launchd서 hang(memory agy-cli-verify-slot).
    → 기본 엔진 아님. --engine agy 명시 시에만, 그리고 무인이 아님을 호출측이 보장.
  - 모든 엔진은 '구조화 JSON만 출력' 지시로 호출하고 extract_json()으로 견고 파싱.
 """
@@ -39,7 +39,7 @@ CDX_BIN    = os.environ.get("CODEX_BIN") or next((c for c in _CDX_CANDS if os.pa
 _CDX_CANON = os.path.expanduser("~/.claude/config/cdx_model.txt")  # 단일소스(cdx_review.py와 공유)
 CDX_MODEL  = os.environ.get("CDX_MODEL") or (open(_CDX_CANON).read().strip() if os.path.exists(_CDX_CANON) else "")
 _AGY_CANON = os.path.expanduser("~/.claude/config/agy_model.txt")  # 단일소스
-AGY_MODEL  = os.environ.get("AGY_MODEL") or (open(_AGY_CANON).read().strip() if os.path.exists(_AGY_CANON) else "gemini-4-argon-medium")
+AGY_MODEL  = os.environ.get("AGY_MODEL") or (open(_AGY_CANON).read().strip() if os.path.exists(_AGY_CANON) else "gemini-4-neon-medium")
 def extract_json(text: str):
     """모델 출력에서 첫 균형 JSON( [..] 또는 {..} ) 블록을 뽑아 파싱. 실패 시 None."""
     if not text:

@@ -21,7 +21,24 @@ CLAIM = re.compile(
     r"all tests pass(ed)?|tests? pass(ed)?|verified by running|ran (the )?(test|script|command))",
     re.IGNORECASE)
 # 면제: 명시적 미실행 고백이 이미 있으면 G12 충족으로 간주
-EXEMPT = re.compile(r"(미실행|미검증|스킵|실행 안 ?했|돌리지 않|⚠️\s*산술 미검증|검증 불가)")
+# 2026-12-06 세션 0001(사용자 "손봐"): '대조는 안 했'·'재실행도 안 했'·'직접 확인하진 않았' 류를 놓쳐
+#   정정 답변(12-06 11:31)을 오탐으로 적었다. 확인 동사 + (은·는·도) + 안 했 / 하지·하진 않았 꼴을 더한다.
+EXEMPT = re.compile(
+    r"(미실행|미검증|스킵|실행 안 ?했|돌리지 않|⚠️\s*산술 미검증|검증 불가|"
+    r"(대조|확인|검증|실행|재실행|재현|측정|시험|테스트)(은|는|도)? ?안 ?했|"
+    r"(대조|확인|검증|실행|재현|측정)(하지|하진|하지는|해 ?보지|해 ?보진) ?않았|안 돌렸)")
+
+# 다른 세션 보고 전달 — 2026-12-06 세션 0001(사용자 "손봐").
+#   12-02~12-06 플래그 14건 중 11건이 사이드 세션 알림·다른 세션 메시지로 시작한 턴에서
+#   "0004 세션이 … 돌렸어"처럼 그 세션의 보고를 옮긴 문장이었다(주어가 다른 세션, 이 턴 도구 0회가 당연).
+#   사람이 친 행이 아닌 행(origin.kind != "human")으로 시작한 턴에서만, 다른 세션을 가리키는 문단의
+#   문장을 주장 검색에서 뺀다. 그 문단 안이라도 1인칭(내가·제가·나도·여기서·이 세션에서) 문장은 남긴다.
+#   세션 번호는 0으로 시작하는 네 자리(0004·0118)만 본다 — 2026 같은 연도는 안 걸린다.
+SESSION_REF = re.compile(
+    r"\]\(#local_[0-9a-f-]{8,}\)|그 ?세션|그쪽|다른 세션|사이드 세션|(?<![\d.,])0\d{3}(?![\d.,])")
+FIRST_PERSON = re.compile(r"(내가|제가|나도|내 쪽|이 세션에서|여기서)")
+_PARA = re.compile(r"\n\s*\n")
+_SENT = re.compile(r"(?<=[.!?])\s+|\n")
 
 def read_jsonl(path):
     rows = []
@@ -75,6 +92,19 @@ def last_turn(rows):
                 start = i
     return rows[start:]
 
+def opener_is_human(turn):
+    o = turn[0].get("origin") if turn else None
+    return isinstance(o, dict) and o.get("kind") == "human"
+
+def drop_relayed(answer):
+    """다른 세션을 가리키는 문단에서 1인칭이 아닌 문장을 지운 글."""
+    out = []
+    for para in _PARA.split(answer):
+        if SESSION_REF.search(para):
+            para = "\n".join(s for s in _SENT.split(para) if FIRST_PERSON.search(s))
+        out.append(para)
+    return "\n\n".join(out)
+
 def main():
     p = {}
     try: p = json.load(sys.stdin)
@@ -102,7 +132,8 @@ def main():
             if t.strip(): answer = t
 
     if not answer.strip(): return
-    claims = CLAIM.findall(answer)
+    # 사람이 친 행이 연 턴이 아니면 다른 세션 보고를 옮긴 문장은 뺀다(위 drop_relayed 설명).
+    claims = CLAIM.findall(answer if opener_is_human(turn) else drop_relayed(answer))
     if not claims: return
     if EXEMPT.search(answer): return       # 미실행 고백 있음 → G12 충족
     if tools: return                       # 실행로그 있음 → 대조 가능, 위반 아님(대조 정합성은 차단판 과제)

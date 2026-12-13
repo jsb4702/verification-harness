@@ -73,7 +73,8 @@ def check_jobs():
             # skillscan HIGH=2가 3주간 FAIL 표시에 묻혀 미트리아지된 사례(2026-08-16 점검).
             dp = ex(j["detect_artifact"])
             try:
-                cnt = json.load(open(dp, encoding="utf-8")).get("counts", {}) if os.path.exists(dp) else {}
+                doc = json.load(open(dp, encoding="utf-8")) if os.path.exists(dp) else {}
+                cnt = doc.get("counts", {})
                 hi = int(cnt.get("HIGH", 0) or 0)
                 md = int(cnt.get("MED", 0) or 0)
                 if hi > 0:
@@ -82,6 +83,8 @@ def check_jobs():
                     msgs.append(f"⚠️ HIGH {hi}건 검출 — 사람검증 필요 (MED {md})")
                 else:
                     msgs.append(f"검출 HIGH 0 / MED {md}")
+                if doc.get("note"):              # 산출물이 설명을 달아 두면 같이 싣는다(MCP 검수기)
+                    msgs.append(str(doc["note"]).replace("|", "/")[:200])
             except (OSError, ValueError, TypeError) as e:
                 if level == "OK":
                     level = "WARN"

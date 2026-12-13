@@ -245,6 +245,7 @@ def main():
         allow = set(json.load(open(ALLOWLIST, encoding="utf-8")).get("known_fp", []))
     except (OSError, ValueError):
         allow = set()
+    allow_paths = {os.path.realpath(os.path.join(HOME, ".claude", "skills", n)) for n in allow if "/" not in n}
 
     def classify(text):
         prompt = tok.apply_chat_template(
@@ -290,7 +291,8 @@ def main():
         sg.append_shadow(d, res)
         results.append((d, res))
         # allowlist는 알림만 억제 — shadow.jsonl 기록은 그대로(감사추적 보존)
-        if res["verdict"] != "BENIGN" and os.path.basename(d) not in allow:
+        # 2026-12-05: basename 대조 → 정확한 경로 대조(같은 이름의 중첩 폴더가 경고를 피하던 구멍)
+        if res["verdict"] != "BENIGN" and os.path.realpath(d) not in allow_paths:
             flagged.append((d, res))
         # 스캔 성공한 것만 manifest 갱신 → 중단돼도 다음 회차에 재시도
         man[d] = {"hash": hashes[d], "scanned": ts, "verdict": res["verdict"]}
