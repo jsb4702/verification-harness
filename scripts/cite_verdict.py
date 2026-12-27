@@ -31,7 +31,6 @@ verdict 등급:
 """
 import sys, os, json, re, subprocess, urllib.request, urllib.parse
 
-MAILTO = "you@example.com"
 _here = os.path.dirname(os.path.abspath(__file__))
 CITE_LOOKUP = os.path.expanduser("~/.claude/scripts/cite_lookup.py")
 for _c in (os.path.join(_here, "cite_lookup.py"), CITE_LOOKUP):
@@ -103,9 +102,9 @@ def openalex_fuzzy(title, author=None, k=3):
     """ID 없는 인용의 제목 fuzzy 검색 (citation-detection의 OpenAlex 소스).
     정확 ID 조회가 불가한 인용을 '실재 후보'와 대조 — 완전 날조 vs 실재 구분."""
     q = urllib.parse.quote(title)
-    url = f"https://api.openalex.org/works?filter=title.search:{q}&per_page={k}&mailto={MAILTO}"
+    url = f"https://api.openalex.org/works?filter=title.search:{q}&per_page={k}"
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": f"cite-verdict/1.0 (mailto:{MAILTO})"})
+        req = urllib.request.Request(url, headers={"User-Agent": "cite-verdict/1.0"})
         with urllib.request.urlopen(req, timeout=25) as r:
             d = json.loads(r.read().decode("utf-8", "replace"))
     except Exception as e:

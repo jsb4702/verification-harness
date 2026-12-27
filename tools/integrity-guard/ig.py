@@ -37,6 +37,8 @@ REMIND_SEC = 24 * 3600
 # 단 UNREADABLE 전이(chmod 000 류 감시 무력화)와 삭제는 기록등급이라도 경보로 승격.
 RECORD_FILES = [
     f"{HOME}/.claude/CLAUDE.md",
+    # 2026-12-24: CLAUDE.md 에서 나눈 주제별 규칙 — 같은 권한의 지침이라 같은 등급으로 기록한다
+    *sorted(glob.glob(f"{HOME}/.claude/ctx/*.md")),
     f"{HOME}/.claude/settings.json",
     f"{HOME}/.claude/settings.local.json",
     f"{HOME}/.codex/config.toml",

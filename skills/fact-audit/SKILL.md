@@ -13,11 +13,11 @@ description: 사실주장 밀도 높은 답변의 미묘한 오류를 탈상관 
    - 🔢 검증가능(외부 정답 존재) → 도구 대조: 규격/최신성=web_search, DOI/논문=`pn-verify/crossref`, 부품=`pn-verify/digikey`, 산술=Bash.
    - 🧠 판단성(정답 외부에 없음·해석) → 아래 **계층형 이종검증**.
 
-### 계층형 이종검증 (Groq + Gemini 캐스케이드)
-1. **1차 스크리닝 → Groq**(`groq-review`, llama-3.3-70b, 빠름·쌈): 명백한 오류 솎기. 단 약한 모델이라 단독반박=권위 아님, "조사 플래그"로만.
-2. **권위 교차검증 → agy**(`agy` 스킬 검증모드, Gemini 4 Neon): 안전임계 또는 1차가 플래그한 건. 더 강함. 민감건은 외부 금지 → parallel-verify sensitive:true.
-3. **삼각측량**(안전임계만): Claude≠Gemini 갈리면 Groq 표로 판정. 2:1 다수 + 근거 우선.
-4. **폴백**: Gemini 429/503 실패 시 Groq를 주검증자로 대체.
+### 계층형 이종검증 (agy + cdx)
+1. **1차 검토 → agy**(`agy` 스킬 검증모드, Gemini Helium): 명백한 오류 솎기. 단독 반박은 확정이 아니라 "조사 플래그"로만. 민감건은 외부 금지 → parallel-verify sensitive:true.
+2. **교차검증 → cdx**(`cdx` 스킬 검증모드, OpenAI): 안전임계 또는 1차가 플래그한 건.
+3. **삼각측량**(안전임계만): Claude·agy·cdx 가 갈리면 2:1 다수 + 근거 우선.
+4. **폴백**: agy 실패 시 cdx 를 주검증자로 대체.
 - 상관오류(셋 다 공유하는 오개념)는 못 잡음 → 안전임계 최종은 1차문헌+인간.
 3. **대조 실행**: 각 주장을 해당 경로로 독립 확인. 자기확신 재진술 금지 — 반드시 외부 앵커.
 4. **불일치 리포트**(핵심 산출물): 일치는 생략, **불일치·미검증만** 표로.
@@ -42,7 +42,7 @@ description: 사실주장 밀도 높은 답변의 미묘한 오류를 탈상관 
   "unverified": 0,
   "refuted": 0,
   "findings": [
-    {"claim": "주장", "status": "confirmed|refuted|unverified", "source": "web_search|groq|gemini|bash", "detail": "근거 1줄", "severity": "INFO|WARN|ERROR"}
+    {"claim": "주장", "status": "confirmed|refuted|unverified", "source": "web_search|agy|cdx|bash", "detail": "근거 1줄", "severity": "INFO|WARN|ERROR"}
   ],
   "summary": "외부확인 N건 일치, 반증 N건, 검증불가 N건"
 }

@@ -1,11 +1,11 @@
 ---
 name: spec-lint
-description: 코드 구현용 명세서를 클로드코드에 넘기기 직전, agy(Antigravity CLI·Gemini 4 Neon)로 모호/누락/모순/미정의/검증불가 결함을 1차 추출하고 Claude가 검수해 정제 리포트를 낸다. 민감/민감 명세는 --local(ollama gemma4)로. "명세 린트", "이 명세 검토", "명세 던질게", "스펙 점검", "구현 전 검토" 요청 시 호출.
+description: 코드 구현용 명세서를 클로드코드에 넘기기 직전, agy(Antigravity CLI·Gemini Helium)로 모호/누락/모순/미정의/검증불가 결함을 1차 추출하고 Claude가 검수해 정제 리포트를 낸다. 민감/민감 명세는 --local(ollama gemma4)로. "명세 린트", "이 명세 검토", "명세 던질게", "스펙 점검", "구현 전 검토" 요청 시 호출.
 ---
 
 # spec-lint — 명세서 핸드오프 게이트
 
-역할 분담: **Claude = 컨트롤러/검수자, agy(Gemini 4 Neon) = 1차 추출 오퍼레이터.**
+역할 분담: **Claude = 컨트롤러/검수자, agy(Gemini Helium) = 1차 추출 오퍼레이터.**
 목적: 클로드코드가 "애매한 명세 받고 멋대로 추측"하는 실패를 핸드오프 전에 차단.
 (2026-09-17 전환: 로컬 GLM-4.7-Flash → agy. GLM 모델은 삭제됨. 이력=[[feedback-spec-glm-mandatory]])
 

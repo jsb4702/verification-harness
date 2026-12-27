@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Cross-validate content via Antigravity CLI (agy) — Gemini slot (Google 계열).
 
-기본 모델 = ~/.claude/config/agy_model.txt (2026-12-05부터 gemini-4-neon-medium, 10-25~12-04는 gemini-4-argon-medium, 10-15~10-24는 gemini-3.8-flash-medium).
+기본 모델 = ~/.claude/config/agy_model.txt (2026-12-24부터 gemini-helium-high, 12-05~12-23은 gemini-4-neon-medium, 10-25~12-04는 gemini-4-argon-medium, 10-15~10-24는 gemini-3.8-flash-medium).
 cdx=OpenAI·claude=Anthropic와 3계보 탈상관이 슬롯 목적 — claude-*·gpt-oss-* 슬롯은 쓰지 않는다.
-2026-10-12 Gemini 3.1 Pro가 개인 요금제 모델 목록에서 빠짐 → Flash 3.8로 전환. 2026-10-25 사용자 지시로 Gemini 4 Argon으로 교체, 2026-12-05 argon 이 목록에서 빠져 Gemini 4 Neon 으로 교체.
+2026-10-12 Gemini 3.1 Pro가 개인 요금제 모델 목록에서 빠짐 → Flash 3.8로 전환. 2026-10-25 사용자 지시로 Gemini 4 Argon으로 교체, 2026-12-05 argon 이 목록에서 빠져 Gemini 4 Neon 으로 교체, 2026-12-24 사용자 지시로 Gemini Helium(12-18 출시)으로 교체 — high 가 9천 자 검수에서 39~44 s.
 (아래 두 줄은 3.8 Flash 시절 실측) flash-high는 7천 자 검수에서 생각 토큰 ~14k·120~129 s(150 s 상한 직전, 이전 세션 timeout 2회)라
 기본값에서 뺐다. medium은 같은 문서 15~47 s, 함정 2종(10배 산술·사실 오류) 모두 적발.
 짧은 고난도 검증만 AGY_MODEL=gemini-4-neon-high 로 올려 쓴다(이때 AGY_PRINT_TIMEOUT=300 권장).
@@ -32,7 +32,7 @@ import time
 
 AGY_BIN = os.environ.get("AGY_BIN", "/opt/homebrew/bin/agy")
 _AGY_CANON = os.path.expanduser("~/.claude/config/agy_model.txt")  # 단일소스
-MODEL = os.environ.get("AGY_MODEL") or (open(_AGY_CANON).read().strip() if os.path.exists(_AGY_CANON) else "gemini-4-neon-medium")
+MODEL = os.environ.get("AGY_MODEL") or (open(_AGY_CANON).read().strip() if os.path.exists(_AGY_CANON) else "gemini-helium-high")
 AGENT = os.environ.get("AGY_AGENT", "gem-verify")
 _AGENT_CANON = os.path.expanduser(f"~/.claude/config/agy_agents/{AGENT}.md")
 _AGENT_LIVE = os.path.expanduser(f"~/.gemini/config/agents/{AGENT}/agent.md")

@@ -8,10 +8,13 @@ export const meta = {
   ],
 }
 
-// args: { question: "설계 질문", context: "도면·조건 등 배경" }
+// args: { question: "설계 질문", context: "도면·조건 등 배경", sensitive: true }
+// sensitive(또는 defense) = 민감건. 2026-12-24 전에는 이 표시를 안 받아서, 민감한 설계도
+// 아래 이종 검증에서 외부 모델(agy·cdx)로 나갔다. 이제 parallel-verify 로 그대로 넘겨 로컬 2계열만 쓴다.
 const _args   = typeof args === 'string' ? JSON.parse(args) : (args ?? {})
 const question = _args.question ?? "질문 없음"
 const context  = _args.context  ?? ""
+const sensitive = _args.sensitive === true || _args.defense === true
 
 const BG = context ? `[배경/조건]\n${context}\n\n` : ""
 
@@ -117,7 +120,7 @@ if (mainAnswerText) {
   try {
     hetero = await workflow(
       { scriptPath: "~/.claude/workflows/parallel-verify.js" },
-      { content: heteroContent, context: `안전임계 설계판단 검증. 원질문: ${question}\n${context}`, limit: 5 }
+      { content: heteroContent, context: `안전임계 설계판단 검증. 원질문: ${question}\n${context}`, limit: 5, sensitive }
     )
   } catch (e) {
     hetero = { verdict: "UNVERIFIED", heterogeneity: "0/2 (합성호출 실패)", _error: String(e) }
@@ -160,5 +163,6 @@ return {
   },
   self_cross:  { safe, violations },
   hetero:      hetero ? { verdict: hetero.verdict, cross_verified: hetero.cross_verified, heterogeneity: hetero.heterogeneity, adjudication: hetero.adjudication } : null,
+  sensitive_mode: sensitive,
   ...(heteroDegraded ? { hetero_degraded: hetero?.degrade_warning ?? "이종검증 미달성(합성호출 실패 또는 실모델<2) — 안전결론은 자가교차만 반영, 이종 탈상관 미확보. 메인세션 agy 검증모드로 보강 권고(민감건은 parallel-verify sensitive:true 로컬)." } : {}),
 }

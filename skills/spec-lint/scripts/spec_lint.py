@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""명세서 린트: agy(Antigravity CLI, Gemini 4 Neon)에게 명세의 모호/누락/모순/미정의/검증불가를 뽑게 한다.
+"""명세서 린트: agy(Antigravity CLI, Gemini Helium)에게 명세의 모호/누락/모순/미정의/검증불가를 뽑게 한다.
 Claude(컨트롤러)가 호출 → agy(오퍼레이터)가 1차 추출 → Claude가 검수/정제.
 
 2026-09-17: 로컬 GLM-4.7-Flash(ollama) → agy 전환. GLM 모델 삭제됨.

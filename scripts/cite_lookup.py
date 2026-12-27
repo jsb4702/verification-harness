@@ -9,7 +9,6 @@ G4 "조회 강제": 기억·추정 금지, 공개 API 실호출 결과만 반환
 """
 import sys, json, os, time, urllib.request, urllib.parse, urllib.error, re, html
 
-MAILTO = "you@example.com"  # Crossref polite pool
 TIMEOUT = 25
 TELEMETRY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cite_lookup_telemetry.jsonl")
 CVE_RE = re.compile(r"^CVE-\d{4}-\d{4,}$", re.I)
@@ -21,7 +20,7 @@ def out(d):
 
 
 def fetch(url, headers=None):
-    req = urllib.request.Request(url, headers=headers or {"User-Agent": f"cite-lookup/1.0 (mailto:{MAILTO})"})
+    req = urllib.request.Request(url, headers=headers or {"User-Agent": "cite-lookup/1.0"})
     with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
         return r.read().decode("utf-8", "replace"), r.status
 
@@ -45,7 +44,7 @@ def _doi_ra_fallback(doi):
         return {"status": "refuted", "found": "없음 (Crossref 404 + RA 미등록 DOI)", "source": "api.crossref.org+doi.org/ra"}
     try:
         body, _ = fetch(f"https://doi.org/{urllib.parse.quote(doi)}",
-                        headers={"User-Agent": f"cite-lookup/1.0 (mailto:{MAILTO})",
+                        headers={"User-Agent": "cite-lookup/1.0",
                                  "Accept": "application/vnd.citationstyles.csl+json"})
         m = json.loads(body)
         title = m.get("title", "(제목없음)")
@@ -59,7 +58,7 @@ def _doi_ra_fallback(doi):
 
 def lookup_doi(value):
     doi = value.strip().replace("https://doi.org/", "").replace("http://doi.org/", "")
-    url = f"https://api.crossref.org/works/{urllib.parse.quote(doi)}?mailto={MAILTO}"
+    url = f"https://api.crossref.org/works/{urllib.parse.quote(doi)}"
     try:
         body, status = fetch(url)
     except urllib.error.HTTPError as e:
@@ -124,9 +123,12 @@ def lookup_arxiv(value):
     found = f"제목='{title}' / 저자({len(authors)})={disp} / 제출연도={year}(최근판 {year_upd})"
     if comment:
         found += f" / comment='{comment[:160]}'"
-    return {"status": "confirmed", "found": found, "source": "export.arxiv.org",
-            "raw_title": title, "raw_year": year, "raw_year_updated": year_upd,
-            "raw_author1": a1, "raw_authors": authors, "raw_comment": comment}
+    res = {"status": "confirmed", "found": found, "source": "export.arxiv.org",
+           "raw_title": title, "raw_year": year, "raw_year_updated": year_upd,
+           "raw_author1": a1, "raw_authors": authors, "raw_comment": comment}
+    # 거짓반증 수리(2026-12-26): 개정으로 제목·저자가 바뀐 논문(2505.04171) → 초판 raw_v1_* 동봉
+    from arxiv_first_version import add_first_version
+    return add_first_version(res, e, aid, fetch)
 
 
 def lookup_cve(value):

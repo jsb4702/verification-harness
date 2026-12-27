@@ -32,7 +32,7 @@ def _slot(family, default):
         return default
 
 
-DEFAULT_CLAUDE_MODEL = _slot("sonnet", "claude-sonnet-5-5")   # 2026-10-08 슬롯 추종 전환
+DEFAULT_CLAUDE_MODEL = _slot("sonnet", "claude-sonnet-5-6")   # 2026-10-08 슬롯 추종 전환
 GEMMA_MODEL = "gemma4:latest"
 OLLAMA_HOST = "http://localhost:11434"
 

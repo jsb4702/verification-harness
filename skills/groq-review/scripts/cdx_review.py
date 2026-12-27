@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Cross-validate content via Codex CLI (cdx) — OpenAI GPT slot.
 
-gemini(Google 2.5-flash)·agy(Google, Gemini 4 Neon)·groq(Meta llama)와 탈상관 위해 OpenAI 계열 Codex 모델 사용.
+agy(Google, Gemini Helium)와 탈상관 위해 OpenAI 계열 Codex 모델 사용.
 cdx(OpenAI)는 gemini/agy(Google)·groq(Meta)와 서로 다른 계보 → 진짜 탈상관.
 (과거 agy=GPT-OSS 시절엔 agy·cdx 둘 다 OpenAI라 상관 우려가 있었으나, agy가 Gemini 3.1 Pro로 바뀌며 해소됨.)
 

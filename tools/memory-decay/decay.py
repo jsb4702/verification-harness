@@ -45,7 +45,8 @@ def _field(fm, key):
 
 def _files():
     return sorted(f for f in glob.glob(MDIR + "/*.md")
-                  if os.path.basename(f) not in ("MEMORY.md", "DECAY_REPORT.md"))
+                  if os.path.basename(f) not in ("MEMORY.md", "DECAY_REPORT.md")
+                  and not os.path.basename(f).startswith("index-"))  # 묶음 색인은 나이를 안 잰다
 
 
 def _date_of(f, fm):

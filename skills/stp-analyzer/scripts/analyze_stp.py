@@ -48,6 +48,64 @@ def parse_metadata_mesh(file_path: str) -> dict:
     }
 
 
+UNIT_MM = {"mm": 1.0, "cm": 10.0, "dm": 100.0, "m": 1000.0, "km": 1e6, "µm": 1e-3, "nm": 1e-6,
+           "inch": 25.4, "ft": 304.8, "yard": 914.4, "mile": 1609344.0, "mil": 0.0254, "µin": 2.54e-5}
+
+
+def _iges_global(sec: str) -> list:
+    """IGES 전역 구역을 항목으로 나눈다. 글자 항목은 nH 뒤 n글자라 그 안의 쉼표에서 자르지 않는다."""
+    import re
+    delim, end, out, i = ",", ";", [], 0
+    while i < len(sec):
+        while i < len(sec) and sec[i] == " ":
+            i += 1
+        m = re.match(r"(\d+)H", sec[i:])
+        if m:
+            a = i + m.end()
+            val, i = sec[a:a + int(m.group(1))], a + int(m.group(1))
+            if len(out) == 0 and val:
+                delim = val          # 첫 항목 = 항목 구분 글자, 둘째 = 끝 글자
+            elif len(out) == 1 and val:
+                end = val
+            while i < len(sec) and sec[i] not in (delim, end):
+                i += 1
+        else:
+            a = i
+            while i < len(sec) and sec[i] not in (delim, end):
+                i += 1
+            val = sec[a:i].strip()
+        out.append(val)
+        if i < len(sec) and sec[i] == end:
+            break
+        i += 1
+    return out
+
+
+def _step_units(raw: str) -> list:
+    """STEP 의 길이 단위. GLOBAL_UNIT_ASSIGNED_CONTEXT 가 가리키는 단위만 본다 — 인치·피트 정의에는
+    환산 기준 mm 가 딸려 있어 파일 전체에서 mm 를 찾으면 인치 파일도 mm 로 읽힌다."""
+    import re
+    used = set()
+    for m in re.finditer(r"GLOBAL_UNIT_ASSIGNED_CONTEXT\s*\(\s*\(([^)]*)\)", raw, re.I):
+        used.update(re.findall(r"#(\d+)", m.group(1)))
+    si = {"$": "m", ".MILLI.": "mm", ".CENTI.": "cm", ".DECI.": "dm", ".KILO.": "km", ".MICRO.": "µm", ".NANO.": "nm"}
+    names = {"INCH": "inch", "INCHES": "inch", "IN": "inch", "FOOT": "ft", "FEET": "ft", "FT": "ft", "YARD": "yard",
+             "MILE": "mile", "MILLIMETRE": "mm", "MILLIMETER": "mm", "CENTIMETRE": "cm", "CENTIMETER": "cm",
+             "METRE": "m", "METER": "m", "MM": "mm", "CM": "cm", "M": "m"}
+    out = []
+    for m in re.finditer(r"(?<![A-Z_])LENGTH_UNIT\s*\(", raw, re.I):
+        st = raw[raw.rfind(";", 0, m.start()) + 1:raw.find(";", m.end())]
+        k = re.match(r"(?:\s|/\*.*?\*/)*#(\d+)\s*=", st, re.S)
+        if not k or k.group(1) not in used:
+            continue
+        c = re.search(r"CONVERSION_BASED_UNIT\s*\(\s*'([^']*)'", st, re.I)
+        g = re.search(r"SI_UNIT\s*\(\s*(\$|\.\w+\.)\s*,\s*\.METRE\.", st, re.I)
+        u = names.get(c.group(1).strip().upper(), c.group(1).strip()) if c else si.get(g.group(1).upper()) if g else None
+        if u and u not in out:
+            out.append(u)
+    return out
+
+
 def parse_metadata_iges(file_path: str) -> dict:
     """Basic IGES header parse."""
     result = {
@@ -76,17 +134,16 @@ def parse_metadata_iges(file_path: str) -> dict:
                     global_sec += line[:72]
                 elif global_sec:
                     break
-        import re
-        parts = re.split(r"[,;]", global_sec)
-        if len(parts) > 14:
-            unit_flag = parts[14].strip()
-            unit_map = {"1": "inch", "2": "mm", "3": "ft", "4": "mi",
-                        "5": "m", "6": "km", "7": "mil", "8": "um",
-                        "9": "cm", "10": "nm", "11": "angstrom"}
-            u = unit_map.get(unit_flag, "mm")
-            result["unit"] = u
-            result["unit_factor"] = {"inch": 25.4, "m": 1000.0, "cm": 10.0,
-                                     "ft": 304.8, "km": 1e6, "um": 0.001}.get(u, 1.0)
+        parts = _iges_global(global_sec)
+        if len(parts) > 13:   # 14번째 = 단위 번호, 15번째 = 단위 이름(번호가 3이면 이름을 따름)
+            u = {"1": "inch", "2": "mm", "4": "ft", "5": "mile", "6": "m", "7": "km",
+                 "8": "mil", "9": "µm", "10": "cm", "11": "µin"}.get(parts[13].strip())
+            if u is None and len(parts) > 14:
+                name = parts[14].strip().upper()
+                u = {"IN": "inch", "INCH": "inch", "MM": "mm", "FT": "ft", "M": "m", "CM": "cm"}.get(name, name or None)
+            if u:
+                result["unit"] = u
+                result["unit_factor"] = UNIT_MM.get(u, 1.0)
     except Exception:
         pass
     return result
@@ -102,11 +159,6 @@ def parse_metadata_brep(file_path: str) -> dict:
 
 
 def parse_metadata(step_path: str) -> dict:
-    try:
-        import steputils.p21 as p21
-    except ImportError:
-        return {"error": "steputils not installed — run: pip3 install steputils"}
-
     result = {
         "schema": "unknown",
         "author": "",
@@ -161,23 +213,10 @@ def parse_metadata(step_path: str) -> dict:
         if len(fields) >= 6:
             result["preprocessor"] = fields[5]
 
-    # Unit detection — SI_UNIT(.MILLI.,.METRE.) format or plain text
-    raw_upper = raw.upper()
-    if re.search(r"SI_UNIT\s*\(\s*\.MILLI\.\s*,\s*\.METRE\.\s*\)", raw_upper):
-        result["unit"] = "mm"
-        result["unit_factor"] = 1.0
-    elif "MILLIMETRE" in raw_upper or "MILLIMETER" in raw_upper:
-        result["unit"] = "mm"
-        result["unit_factor"] = 1.0
-    elif re.search(r"SI_UNIT\s*\(\s*\$\s*,\s*\.INCH\.\s*\)", raw_upper) or "INCH" in raw_upper:
-        result["unit"] = "inch"
-        result["unit_factor"] = 25.4
-    elif re.search(r"SI_UNIT\s*\(\s*\$\s*,\s*\.METRE\.\s*\)", raw_upper) or re.search(r"\bMETRE\b|\bMETER\b", raw_upper):
-        result["unit"] = "m"
-        result["unit_factor"] = 1000.0
-    else:
-        result["unit"] = "mm"
-        result["unit_factor"] = 1.0
+    # 길이 단위 (한 파일에 여러 단위가 섞이면 모두 적는다)
+    units = _step_units(raw)
+    result["unit"] = ", ".join(units) if units else "mm (표기 없음)"
+    result["unit_factor"] = UNIT_MM.get(units[0], 1.0) if units else 1.0
 
     # Entity count
     data_entities = re.findall(r"^#\d+\s*=\s*(\w+)\s*\(", raw, re.MULTILINE)
@@ -248,9 +287,73 @@ def iter_map(m):
 # L2 — Geometry
 # ─────────────────────────────────────────────
 
-def analyze_geometry(shape, unit_factor: float = 1.0) -> dict:
+_VOL_SEEN = []   # [형상 표, [(GProps, 방법), ...]] — 조립체 합계에서 잰 솔리드를 솔리드별 분석에서 다시 재지 않게
+
+
+def _rules():
+    """부피·넓이 계산 규칙은 native_analyze 한 곳에만 둔다(StepView 와 같은 값이 나오도록)."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import native_analyze
+    return native_analyze
+
+
+def _volume_props(shape, diag):
+    """-> (GProps, 'ad'|'def'|'mesh'). 기본 적분(VolumeProperties 두 인자)은 자유곡면 로프트에서 3.4 % 작게 나왔다
+    (2026-12-23, ~/engine-eval/기록.md E3). 적응 적분을 쓰고 기본 적분과 어긋나면 삼각망으로 가린다."""
+    from OCP.TopTools import TopTools_IndexedMapOfShape
+    if not _VOL_SEEN:
+        _VOL_SEEN.extend([TopTools_IndexedMapOfShape(), []])
+    seen, vals = _VOL_SEEN
+    i = seen.FindIndex(shape)
+    if i:
+        return vals[i - 1]
+    na = _rules()
+    how = na._gp_robust(shape, "vol", diag)[2]
+    # _gp_robust 는 관성 모멘트를 안 돌려주므로 고른 방법으로 한 번 더 잰다
+    r = (na._mesh_ref(shape, "vol") if how == "mesh" else na._gp_of(shape, "vol", how), how)
+    seen.Add(shape)
+    vals.append(r)
+    return r
+
+
+def _volume_total(shape, diag):
+    """면이 모두 솔리드 안에 있으면 솔리드 합(작은 솔리드의 어긋남이 전체 합에 묻히지 않게), 아니면 형상 전체."""
     from OCP.GProp import GProp_GProps
-    from OCP.BRepGProp import BRepGProp
+    from OCP.TopAbs import TopAbs_SOLID, TopAbs_FACE
+    from OCP.TopExp import TopExp_Explorer
+
+    def each(s, kind):
+        e = TopExp_Explorer(s, kind)
+        while e.More():
+            yield e.Current()
+            e.Next()
+
+    solids = list(each(shape, TopAbs_SOLID))
+    n_in = sum(1 for so in solids for _ in each(so, TopAbs_FACE))
+    if len(solids) < 2 or n_in != sum(1 for _ in each(shape, TopAbs_FACE)):
+        g, how = _volume_props(shape, diag)
+        return g, {how: 1}
+    total, hows = GProp_GProps(), {}
+    for so in solids:
+        g, how = _volume_props(so, diag)
+        total.Add(g)
+        hows[how] = hows.get(how, 0) + 1
+    return total, hows
+
+
+def _surface_total(shape, diag):
+    from OCP.TopAbs import TopAbs_FACE
+    from OCP.TopExp import TopExp_Explorer
+    na, a, e = _rules(), 0.0, TopExp_Explorer(shape, TopAbs_FACE)
+    while e.More():
+        a += na._gp_robust(e.Current(), "area", diag)[0]
+        e.Next()
+    return a
+
+
+def analyze_geometry(shape, unit_factor: float = 1.0) -> dict:
     from OCP.BRep import BRep_Builder
     from OCP.TopoDS import TopoDS_Compound
     from OCP.BRepBndLib import BRepBndLib
@@ -260,18 +363,24 @@ def analyze_geometry(shape, unit_factor: float = 1.0) -> dict:
 
     result: dict = {}
 
+    # Bounding box — AddOptimal: 곡면(BSpline) 부품에서 폴 기준 과대추정 방지(실제 외곽)
+    bbox = Bnd_Box()
+    BRepBndLib.AddOptimal_s(shape, bbox)
+    xmin, ymin, zmin, xmax, ymax, zmax = bbox.Get()
+    diag = math.dist((xmin, ymin, zmin), (xmax, ymax, zmax))
+
     # Volume & surface
-    vol_props = GProp_GProps()
-    BRepGProp.VolumeProperties_s(shape, vol_props)
-    surf_props = GProp_GProps()
-    BRepGProp.SurfaceProperties_s(shape, surf_props)
+    vol_props, vol_how = _volume_total(shape, diag)
+    area = _surface_total(shape, diag)
 
     f = unit_factor
     f3 = f ** 3
     f2 = f ** 2
 
     result["volume_mm3"] = round(vol_props.Mass() * f3, 4)
-    result["surface_mm2"] = round(surf_props.Mass() * f2, 4)
+    result["surface_mm2"] = round(area * f2, 4)
+
+    result["volume_method"] = vol_how   # 솔리드 수: ad 적응 적분, def 기본 적분, mesh 삼각망
 
     cog = vol_props.CentreOfMass()
     result["centroid"] = {
@@ -288,10 +397,6 @@ def analyze_geometry(shape, unit_factor: float = 1.0) -> dict:
         "Izz": round(mat.Value(3, 3) * f2 * f3, 4),
     }
 
-    # Bounding box — AddOptimal: 곡면(BSpline) 부품에서 폴 기준 과대추정 방지(실제 외곽)
-    bbox = Bnd_Box()
-    BRepBndLib.AddOptimal_s(shape, bbox)
-    xmin, ymin, zmin, xmax, ymax, zmax = bbox.Get()
     result["bbox"] = {
         "xmin": round(xmin * f, 4), "xmax": round(xmax * f, 4),
         "ymin": round(ymin * f, 4), "ymax": round(ymax * f, 4),
@@ -744,7 +849,7 @@ function badge(text, type) {{
   const m = d.metadata || {{}};
   html += '<div class="section"><div class="section-title">L1 메타데이터</div>'
     + kv('스키마', m.schema || '—')
-    + kv('단위', m.unit || '—')
+    + kv('파일 단위', (m.unit || '—') + ' (아래 값은 mm로 환산)')
     + kv('Author', m.author || '—')
     + kv('Organization', m.organization || '—')
     + kv('생성일', m.created || '—')
@@ -883,7 +988,9 @@ def generate_report(file_path: str, output_dir: str | None = None) -> str:
             meta = parse_metadata_iges(file_path)
         else:
             meta = parse_metadata_brep(file_path)
-        unit_factor = meta.get("unit_factor", 1.0)
+        # OCC 의 STEP·IGES 읽기는 길이를 이미 mm 로 바꿔 준다. 파일 단위 배율(meta["unit_factor"])을 또 곱하면
+        # 미터 단위 파일의 부피가 10억 배가 된다(2026-12-23 재현). 파일 단위는 표시에만 쓴다.
+        unit_factor = 1.0
         print(f"     Schema: {meta.get('schema')}, Unit: {meta.get('unit')}, Entities: {meta.get('entity_count')}")
 
         print(f"[OCP] Loading shape...")

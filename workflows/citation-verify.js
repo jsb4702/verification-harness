@@ -91,7 +91,9 @@ ${c.claimed ? `답변이 주장한 내용: ${c.claimed}` : "(주장 메타데이
   · 연도(단독 숫자 주장): raw_year(제출연도) 또는 raw_year_updated(최근판) 중 하나와 일치하면 일치. 둘 다 다르면 refuted가 아니라 status="unverified" + mismatch="연도 불일치(판본/게재연도 확인필요)" — 연도 단독 차이로 refuted 금지.
   · 학회/게재처("ICLR 2025", "ACL 2024 Findings" 등 학회명+연도): 제출연도와 비교 금지 — 별개 축이다. raw_comment(arXiv)·raw_journal(DOI)에서 해당 학회가 확인되면 일치. 확인 안 되면 refuted가 아니라 status="unverified" + mismatch="게재처 미확인: ..." (arXiv 메타데이터엔 게재처가 원래 없을 수 있음 — 부재는 반증이 아니다).
   · refuted 허용 조건(실측 모순만): ID 자체가 없음(스크립트 refuted) / 제목이 다른 논문 / claimed 저자가 전체 저자 목록에 부재.
-  · 충돌 시 우선순위: refuted 조건 충족 > unverified 강등 > confirmed. 전 축 일치하면 mismatch="".`
+  · 개정판(arXiv, 2026-12-26 수리): 제목이나 저자가 최신판(raw_title·raw_authors)과 어긋나면 refuted로 정하기 전에 raw_earlier(최신판과 내용이 다른 이전 판 목록)를 하나씩 대조하라. 어느 한 판 안에서 제목이 같고 claimed 저자 전원이 그 판 authors에 있으면 status="confirmed" + mismatch="개정됨: vN과 일치, ..."(바뀐 제목·저자를 적는다). 서로 다른 판의 제목과 저자를 섞어 맞추기 금지. raw_earlier가 없거나 비었으면 최신판 기준 그대로 판정. raw_earlier_error가 있고 일치하는 판을 못 찾았으면 제목·저자 불일치를 refuted가 아니라 status="unverified" + mismatch="이전 판 확인 실패: ..."로.
+  · mismatch에 실제 불일치가 없으면 status는 스크립트 값 그대로다(확인했는데 어긋난 게 없는 인용을 unverified로 내리지 마라).
+  · 충돌 시 우선순위: refuted 조건 충족 > unverified 강등 > confirmed. 전 축 일치하면 mismatch="". 위 "개정판" 규칙에 맞으면 refuted 조건보다 그쪽이 먼저다.`
 
 const promptAgentWeb = (c, i) =>
   `다음 인용을 외부 권위소스로 실제 조회해서 실재 여부를 판정하라. 기억·추정 금지 — 실제 조회(WebFetch/web_search)한 것만 confirmed. method="agent-web".
@@ -122,7 +124,7 @@ const results = await pipeline(
         phase: "Verify", schema: VERDICT_SCHEMA,
         // 2026-10-08: 모델 ID 는 model-slots 가 관리(@slot 표식 줄을 model_slots.py sync 가 고쳐 씀 — 손으로 고치지 말 것).
         // 별칭("haiku")은 Claude Code 버전에 묶여 2.1.289 에선 4.5 로 풀렸다(과거 190건 실측) → 정식 ID 사용.
-        model: det ? "claude-haiku-5-5" /* @slot:haiku */ : "claude-sonnet-5-5" /* @slot:sonnet */, effort: det ? "low" : "medium",
+        model: det ? "claude-haiku-5-5" /* @slot:haiku */ : "claude-sonnet-5-6" /* @slot:sonnet */, effort: det ? "low" : "medium",
         agentType: "general-purpose",  // Bash(결정론)·web(agent경로) 둘 다 필요
       }),
       90_000, `${c.type}:${c.value}`
