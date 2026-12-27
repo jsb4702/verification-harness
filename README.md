@@ -12,7 +12,7 @@ Most of the documents are in Korean (my working language). The structure, code, 
 
 1. **Gates, not vibes.** Before any answer ships, it passes 13 named validation gates (G1–G13) defined in [CLAUDE.md](CLAUDE.md): fabrication hard-block (G4), arithmetic re-execution (G9), prompt-injection isolation (G11), execution-claim audit (G12), recurrence prevention (G13), and so on. A gate failure blocks output; it doesn't get a footnote.
 2. **Trust grades on everything load-bearing.** Every number, standard, citation, and causal claim carries 🟢 (directly sourced from a tool/standard/URL) / 🟡 (industry practice or memory) / 🔴 (guess). Memory-based citations cap at 🟡 — only live tool output earns 🟢. Epistemic grade, human approval, and action authorization are three separate axes that must never be conflated.
-3. **Heterogeneous cross-verification.** Safety-critical or contested conclusions get re-derived by *different model families* (Gemini, Groq/Llama, OpenAI via CLI, local models) through orchestrated workflows — because a model rechecking itself shares its own blind spots.
+3. **Heterogeneous cross-verification.** Safety-critical or contested conclusions get re-derived by *different model families* (Gemini and OpenAI via their CLIs, plus local Gemma and Qwen) through orchestrated workflows — because a model rechecking itself shares its own blind spots.
 4. **The supply chain is an attack surface.** Skills, plugins, and even CLAUDE.md itself are treated as untrusted input. Anything external passes an INTAKE pipeline: quarantine → static IOC scan (`skillscan`) → human full-read → rebuild-or-excerpt → promote with provenance. Natural-language instructions are treated as the same threat class as code.
 5. **Shadow first, enforce later.** New checkers run in shadow mode (observe and log, block nothing) until false-positive rates are measured. Several hooks in this repo are permanent shadows feeding an eval loop.
 6. **Humans own the gates that matter.** Scanners warn, ledgers record, models vote — but promotion, deletion, and safety-critical judgment stay behind an explicit human decision.
@@ -49,13 +49,14 @@ flowchart TB
     CORE <--> MEM
 ```
 
-The loop at the bottom is the point: **gate failures become eval cases, eval verdicts patch the constitution.** The harness version number in CLAUDE.md (v5.6.9 at snapshot time) is the changelog of that loop running for months.
+The loop at the bottom is the point: **gate failures become eval cases, eval verdicts patch the constitution.** The harness version number in CLAUDE.md (v5.7.0 as of the latest sync) is the changelog of that loop running for months.
 
 ## What's in here
 
 | Path | What it is |
 |------|-----------|
 | [CLAUDE.md](CLAUDE.md) | The gate core. Absolute gates, execution loop, model routing, dispatch table, output contract. Start here. |
+| [ctx/](ctx/) | Topic rules split out of the gate core and read only when a task needs them: document output, harness changes and INTAKE, cross-verification calls, delegation and token budget. Keeps the always-loaded file short. |
 | [GLOSSARY.md](GLOSSARY.md) | Plain-language glossary; a hook forces internal jargon to be translated before output. |
 | [settings.example.json](settings.example.json) | How every hook plugs into the Claude Code lifecycle (PreToolUse / PostToolUse / SessionStart / Stop …). |
 | [hooks/](hooks/) | Deterministic Python hooks: egress blocking (secret + network patterns), arithmetic-verification nudges, glossary enforcement on Stop, claim-audit shadows, memory flush gates. |
@@ -67,7 +68,7 @@ The loop at the bottom is the point: **gate failures become eval cases, eval ver
 | [tools/integrity-guard/](tools/integrity-guard/) | File-fingerprint drift watcher for the harness itself (warn-only). |
 | [tools/anti-ultron/](tools/anti-ultron/) | Egress redaction + guard + trajectory logging for outbound content. |
 | [tools/read-cache/](tools/read-cache/), [tools/memory-decay/](tools/memory-decay/), [tools/memory-compile/](tools/memory-compile/), [tools/heartbeat/](tools/heartbeat/) | Token savers and maintenance loops: re-read blocking, memory decay review (human-gated), scheduled-job health checks. |
-| [workflows/](workflows/) | Claude Code Workflow scripts: `parallel-verify.js` (Gemini + Groq + optional extra CLI slots, vote + convergence), `citation-verify.js` (deterministic DOI/arXiv API lookups, agent lookups for the rest), `safety-parallel.js`, `adversarial-harness-audit.js` (3-role attack loop against the harness itself). |
+| [workflows/](workflows/) | Claude Code Workflow scripts: `parallel-verify.js` (Gemini via `agy` + local Gemma + OpenAI via `cdx`, vote + convergence; `sensitive:true` switches the verifier slots to local models only), `citation-verify.js` (deterministic DOI/arXiv API lookups, agent lookups for the rest), `safety-parallel.js` (takes `sensitive:true` as well), `adversarial-harness-audit.js` (3-role attack loop against the harness itself). |
 | [skills/](skills/) | Self-authored skills. Verification family: `agy`, `cdx`, `groq-review`, `fact-audit`, `pn-verify`, `citation`-adjacent `spec-lint`, `skill-audit`, `intake`. Mechanical family: `vdi2230` (bolted joints), `reliability` (fatigue/vibration/sealing), `dfm-bom-dr` (manufacturability/config management), `solidworks-addin`, `stp-analyzer`. Utilities: `pdf-ko`, `video-analyze`, `site-extract`, `prompt-compress`, `img-gen`, `ghostfont-crack`. |
 | [agents/](agents/) | Subagent definitions (e.g. `research-scout`, a collect-only web scout with judgment explicitly out of scope). |
 | [eval/](eval/) | Regression frame: goldset case format (`g13_case.py`), harness lint, numeric change-verdict criteria, gate stress cases (`tests/harness_cases.yaml`). |
@@ -81,7 +82,7 @@ A representative safety-relevant question ("is this bolted joint safe?") moves t
 2. **Goal declaration** (L1): one line stating the pass/fail criterion before reasoning starts.
 3. **Arithmetic** (G9): preload/torque math is executed in Bash or back-calculated, intermediate values and units exposed.
 4. **Assumptions** (G8): each load-bearing assumption is tested now if testable, or flagged as RISK with a threshold and sensitivity direction.
-5. **Cross-verification** (G6): safety-critical conclusion → `safety-parallel.js` re-derives it with heterogeneous models and reports convergence or forced `cross_verified:false`.
+5. **Cross-verification** (G6): safety-critical conclusion → `safety-parallel.js` re-derives it with heterogeneous models and reports convergence or forced `cross_verified:false`. For sensitive designs, pass `sensitive:true`: the cross-check then uses local models only and sends nothing to other vendors (the Claude session itself still runs on Anthropic's API).
 6. **Ledger** (G13): the verified claims are written as Claim–Evidence–Verdict records; future contradicting statements get caught mechanically.
 7. **Output contract** (L5): conclusion first, grades attached, verification log separated at the bottom, jargon translated per glossary — enforced by a Stop hook, not by good intentions.
 
